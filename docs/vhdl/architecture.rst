@@ -173,10 +173,12 @@ it belongs to; ``visibleSubprograms`` returns the innermost frame's
 declarations, so a nested declaration hides an outer one. A pure function with a
 body is inlined by ``pushPureCall``: its formals are bound to the actuals and
 the body is folded by the statement evaluator, which is how a function call ends
-up in a constant, a range or a generate condition. Selection among several
-declarations of the same name is by type, and only to choose: a candidate is
-excluded only when more than one is visible, so a single candidate is never
-validated by the filter.
+up in a constant, a range or a generate condition. A body holding a ``report``
+or ``assert`` is not folded, since its statement has to run once per call: a
+call from a process or a concurrent statement expands it as statements instead.
+Selection among several declarations of the same name is by type, and only to
+choose: a candidate is excluded only when more than one is visible, so a single
+candidate is never validated by the filter.
 
 **Statements.** ``lowerStmt`` dispatches to the lowering for each form. A
 process with a sensitivity list becomes a V3 always block; a process that

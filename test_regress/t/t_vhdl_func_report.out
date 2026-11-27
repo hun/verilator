@@ -1,0 +1,6 @@
+[0] -Info: t_vhdl_func_report.vhdl:21: t_vhdl_func_report: bump
+[0] -Info: t_vhdl_func_report.vhdl:35: t_vhdl_func_report: over ten
+[0] -Info: t_vhdl_func_report.vhdl:41: t_vhdl_func_report: twice 0
+[1000] -Info: t_vhdl_func_report.vhdl:41: t_vhdl_func_report: twice 1
+[2000] -Info: t_vhdl_func_report.vhdl:41: t_vhdl_func_report: twice 2
+[4000] -Info: t_vhdl_func_report.vhdl:62: t_vhdl_func_report: *-* All Finished *-*

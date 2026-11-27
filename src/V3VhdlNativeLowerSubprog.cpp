@@ -2223,30 +2223,30 @@ AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Subprogra
     return resultp;
 }
 
-bool Lowering::needsStatementForm(const SubprogramDecl& subp) {
-    const std::function<bool(const std::vector<StmtP>&, bool)> scan
-        = [&scan](const std::vector<StmtP>& stmts, bool conditional) {
+Lowering::StatementBody Lowering::statementBody(const SubprogramDecl& subp) {
+    StatementBody needs;
+    const std::function<void(const std::vector<StmtP>&, bool)> scan
+        = [&scan, &needs](const std::vector<StmtP>& stmts, bool conditional) {
               for (const StmtP& stmtp : stmts) {
                   if (!stmtp) continue;
                   const Stmt& stmt = *stmtp;
+                  if (stmt.kind == Stmt::REPORT || stmt.kind == Stmt::ASSERT) {
+                      needs.reports = true;
+                      continue;
+                  }
                   if (stmt.kind == Stmt::FOR || stmt.kind == Stmt::WHILE
                       || stmt.kind == Stmt::LOOP) {
-                      return true;
+                      needs.bulky = true;
+                  } else if (conditional && stmt.kind == Stmt::VAR_ASSIGN && stmt.target
+                             && stmt.target->kind != Expr::NAME) {
+                      needs.bulky = true;
                   }
-                  if (conditional && stmt.kind == Stmt::VAR_ASSIGN && stmt.target
-                      && stmt.target->kind != Expr::NAME) {
-                      return true;
-                  }
-                  for (const auto& branch : stmt.branches) {
-                      if (scan(branch.second, true)) return true;
-                  }
-                  for (const auto& item : stmt.caseItems) {
-                      if (scan(item.second, true)) return true;
-                  }
+                  for (const auto& branch : stmt.branches) scan(branch.second, true);
+                  for (const auto& item : stmt.caseItems) scan(item.second, true);
               }
-              return false;
           };
-    return scan(subp.body, false);
+    scan(subp.body, false);
+    return needs;
 }
 
 bool Lowering::materializeActuals(const SubprogramDecl& subp, InlineEnv& env,
@@ -2348,12 +2348,14 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
         return nullptr;
     }
     if (m_materializeLocals) holdLargeActuals(*subp, env);
-    // Where the call has a statement sink, a body with loops or conditional element writes
-    // runs as statements: its run-time actuals would otherwise be copied into every read
-    if (m_materializeLocals && needsStatementForm(*subp) && !m_inlineBodies.count(subp)
-        && m_functionDepth[subp] == 0) {
+    // Where the call has a statement sink it runs its body as statements. A report or assert
+    // runs once per call, which a folded expression has no place for, so such a body needs
+    // that whatever its actuals are; a loop or conditional element write needs it only when
+    // its run-time actuals would otherwise be copied into every read
+    if (m_materializeLocals && !m_inlineBodies.count(subp) && m_functionDepth[subp] == 0) {
+        const StatementBody needs = statementBody(*subp);
         AstNodeStmt* prologsp = nullptr;
-        if (materializeActuals(*subp, env, prologsp)) {
+        if (needs.reports || (needs.bulky && materializeActuals(*subp, env, prologsp))) {
             if (m_inlineFrames.empty()) m_execIterations = 0;
             FnExpansion fn;
             if (!expandSubprogram(call, *subp, env, base, prologsp, &fn)) return nullptr;

@@ -1724,9 +1724,13 @@ class Lowering final {
                                   ScopeSave& base, AstNodeStmt* prologsp, FnExpansion* fnp);
     AstNodeStmt* lowerReturn(const Stmt& stmt);
     static bool containsReturn(const Stmt& stmt);
-    //! Whether a function body has a loop or a conditional element write, which only a
-    //! statement form keeps small when its actuals are not static
-    static bool needsStatementForm(const SubprogramDecl& subp);
+    //! What a function body needs the statement form for: a report or assert only runs when
+    //! the call does, and a loop or conditional element write only stays small that way
+    struct StatementBody final {
+        bool reports = false;  // A report or assert, which a fold has nowhere to place
+        bool bulky = false;  // A loop or conditional element write, which a fold enlarges
+    };
+    static StatementBody statementBody(const SubprogramDecl& subp);
     //! Bind the non-trivial actuals of a function call to variables; false if all fold
     bool materializeActuals(const SubprogramDecl& subp, InlineEnv& env, AstNodeStmt*& prologsp);
     //! `uniform` of ieee.math_real: its seed steps and the real result
