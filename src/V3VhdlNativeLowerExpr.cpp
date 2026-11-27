@@ -99,7 +99,9 @@ AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
     if (contextp && contextp->isVector() && contextp->width == width) {
         dtp = contextp->dtp;
     } else {
-        dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, width);
+        // The literal runs from the left bound of its array type's index subtype, which is
+        // natural for these marks (IEEE 1076-2008 9.3.2)
+        dtp = findVector(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, 0, width - 1, true);
     }
     return makeBitsConst(flp, dtp, expr.bits);
 }

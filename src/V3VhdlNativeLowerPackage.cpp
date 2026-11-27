@@ -205,8 +205,15 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     bool& realConstant = info.realConstant;
     AstNodeExpr*& valuep = info.valuep;
     if (isLiteralSizedVector(type, &init)) {
-        // The mark leaves the width open, so the literal fixes it
-        constType = literalVectorType(flp, type.mark, static_cast<int>(init.bits.size()));
+        // The mark leaves the width open, so the literal fixes it; its bounds run from the
+        // left bound of the mark's index subtype, which is natural (IEEE 1076-2008 9.3.2)
+        const int width = static_cast<int>(init.bits.size());
+        constType = literalVectorType(flp, type.mark, width);
+        constType.left = 0;
+        constType.right = width - 1;
+        constType.ascending = true;
+        constType.dtp = findVector(flp, constType.kwd, constType.signing, constType.left,
+                                   constType.right, true);
         intConstant = false;
     } else if (init.kind == Expr::STRING_LIT && type.mark == "string" && !type.hasRange
                && type.constraintMark.empty()) {
