@@ -241,7 +241,9 @@ assignment, a block header with generics or ports, a generic subprogram, a gener
 parameter, a package declared in a package, an incomplete type declaration and an allocator.
 
 A sequential signal assignment may ``force`` a value onto a signal and ``release`` it
-again, ``s <= force '1';`` and ``s <= release;``, with the effect of a Verilog ``force``.
+again, ``s <= force '1';`` and ``s <= release;``. The forced value is the signal's value
+until the release, which returns the signal to the value its drivers give it, including a
+driver that wrote while the signal was forced (IEEE 1076-2008 10.5.2.1).
 ``force out`` and ``release out`` do the same, as the two-state model has one value per signal. The
 concurrent forms and a force with a condition are not supported.
 

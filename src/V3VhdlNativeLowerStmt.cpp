@@ -555,6 +555,10 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
             ++driver;
             stmtp->foreach([&](AstVarRef* refp) {
                 if (refp->access() != VAccess::WRITE) return;
+                // A force overlays the signal's drivers; it is not one (IEEE 1076-2008 10.5.2.1)
+                for (AstNode* backp = refp; backp && backp != stmtp; backp = backp->backp()) {
+                    if (VN_IS(backp, AssignForce) || VN_IS(backp, Release)) return;
+                }
                 AstVar* const varp = refp->varp();
                 if (!design.unresolvedSignals.count(varp)) return;
                 Range range;
@@ -930,6 +934,13 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     if (variable) return new AstAssign{stmt.flp, lhsp, rhsp};
     if (stmt.force == Stmt::FORCE_SET) {
         v3Global.setHasForceableSignals();
+        // The force overlays the signal, so its drivers keep writing the variable, which
+        // then holds their effective value; a release exposes that value rather than the
+        // forced one (IEEE 1076-2008 10.5.2.1). An external name is not linked yet here,
+        // so its release keeps the forced value
+        if (AstVarRef* const refp = VN_CAST(lhsp->baseFromp(true), VarRef)) {
+            refp->varp()->isContinuously(true);
+        }
         return new AstAssignForce{stmt.flp, lhsp, rhsp};
     }
     // A concurrent procedure call drives its signal actuals as continuous assignments
