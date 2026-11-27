@@ -1634,17 +1634,15 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             // Reading an out signal formal before return would see the actual's old value
             binding.readable = false;
         }
-        // An out parameter starts at its default value; a concurrent call's body drives
-        // the actual with continuous assignments, so a prologue would add a second driver
-        if (asLvalue && formalp->mode == PortMode::OUT && !concurrent) {
+        // An out variable is a copy that starts at its default value. A signal formal is
+        // the actual itself, so the elements the body leaves alone keep their values
+        // (IEEE 1076-2008 4.2.2.3). A concurrent call's body drives the actual with
+        // continuous assignments, so a prologue would add a second driver.
+        if (asLvalue && formalp->mode == PortMode::OUT && !concurrent
+            && formalp->cls != FormalDecl::SIGNAL) {
             FileLine* const pflp = formalp->flp;
             AstNodeExpr* const defp = resizeExpr(makeIntConst(pflp, 0), binding.type, pflp);
-            AstNodeStmt* const initp
-                = formalp->cls == FormalDecl::SIGNAL
-                      ? static_cast<AstNodeStmt*>(
-                            new AstAssignDly{pflp, actualp->cloneTree(false), defp})
-                      : static_cast<AstNodeStmt*>(
-                            new AstAssign{pflp, actualp->cloneTree(false), defp});
+            AstNodeStmt* const initp = new AstAssign{pflp, actualp->cloneTree(false), defp};
             prologsp
                 = prologsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(prologsp, initp) : initp;
         }
