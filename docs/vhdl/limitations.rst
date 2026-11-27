@@ -142,6 +142,12 @@ lists are honored as written. ``postponed`` on a process or an assertion is
 accepted and ignored: the statement runs with the others, not at the end of the
 time step.
 
+``wait for 0 ns`` is not a delta cycle. VHDL resumes the process after the
+signal updates that are due (IEEE 1076-2008 14.7.5), so after
+``s <= 7; wait for 0 ns;`` the process reads 7. Here the wait resumes the
+process before those updates are applied, and ``s`` still holds its old value.
+A test bench that relies on the delta should wait a nonzero time instead.
+
 A signal declared in a package specification is one signal that every unit using
 the package reads and drives, through a use clause, an alias or a qualified name.
 An unresolved one may have one driver across the design; an entity that is
