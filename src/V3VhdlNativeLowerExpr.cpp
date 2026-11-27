@@ -2050,13 +2050,24 @@ AstNodeExpr* Lowering::makeMod(FileLine* flp, AstNodeExpr* lp, AstNodeExpr* rp, 
     return resultp;
 }
 
-//! One rotation of a vector: the low `count mod width` bits move to the other end
+//! One rotation of a vector: the low `count mod width` bits move to the other end. A
+//! negative count is the opposite rotation (IEEE 1076-2008 9.2.4), so the signed
+//! remainder is made non-negative before its direction picks the two shifts.
 AstNodeExpr* Lowering::makeRotate(FileLine* flp, AstNodeExpr* valuep, AstNodeExpr* amountp,
                                   bool left) {
     AstNodeDType* const dtp = valuep->dtypep();
     const int width = dtp->width();
     const VType intT = intType(flp);
-    AstNodeExpr* const nmodp = new AstModDiv{flp, amountp, makeIntConst(flp, width)};
+    AstNodeExpr* const remp = new AstModDivS{flp, amountp, makeIntConst(flp, width)};
+    remp->dtypep(intT.dtp);
+    // A signed remainder takes the dividend's sign, so a negative one adds the width to
+    // become the count of the same direction; -width is a zero rotation either way
+    AstNodeExpr* const negativep = new AstLtS{flp, remp->cloneTree(false), makeIntConst(flp, 0)};
+    negativep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    AstNodeExpr* const wrappedp
+        = new AstAdd{flp, remp->cloneTree(false), makeIntConst(flp, width)};
+    wrappedp->dtypep(intT.dtp);
+    AstNodeExpr* const nmodp = new AstCond{flp, negativep, wrappedp, remp};
     nmodp->dtypep(intT.dtp);
     AstNodeExpr* const restp = new AstSub{flp, makeIntConst(flp, width), nmodp->cloneTree(false)};
     restp->dtypep(intT.dtp);
