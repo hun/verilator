@@ -1059,13 +1059,13 @@ AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
     if (stmt.kind == Stmt::REPORT) return lowerReport(stmt);
     if (stmt.kind == Stmt::ASSERT) return lowerAssert(stmt);
     if (stmt.kind == Stmt::CALL) {
-        // `finish` and `stop` of std.env end the simulation, with or without a status
+        // `finish` and `stop` of std.env both end the simulation, with or without a
+        // status, and there is no interactive mode to stop into (IEEE 1076-2008 16.5)
         const Expr& callee
             = stmt.value->kind == Expr::INDEX && stmt.value->a ? *stmt.value->a : *stmt.value;
         if ((callee.text == "finish" || callee.text == "stop")
             && !m_subprograms.count(callee.text)) {
-            if (callee.text == "finish") return new AstFinish{stmt.flp};
-            return new AstStop{stmt.flp, false};
+            return new AstFinish{stmt.flp};
         }
         return lowerProcedureCall(*stmt.value, m_concurrentProc > 0);
     }

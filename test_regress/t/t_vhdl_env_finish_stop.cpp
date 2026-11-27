@@ -30,23 +30,22 @@ int main(int argc, char** argv) {
     topp->s = 0;
     topp->eval();
     expect("finish before f", Verilated::gotFinish(), false);
-    expect("stop before s", Verilated::gotError(), false);
     topp->f = 1;
     topp->eval();
     expect("finish after f", Verilated::gotFinish(), true);
-    expect("stop after f", Verilated::gotError(), false);
     topp->final();
     delete topp;
 
-    // A finished run ignores a stop, so clear the flag and use a new model
+    // Both calls end the run the same way, so clear the flag and use a new model
     Verilated::gotFinish(false);
     VM_PREFIX* const stopp = new VM_PREFIX;
     stopp->f = 0;
     stopp->s = 0;
     stopp->eval();
+    expect("stop before s", Verilated::gotFinish(), false);
     stopp->s = 1;
     stopp->eval();
-    expect("stop after s", Verilated::gotError(), true);
+    expect("stop after s", Verilated::gotFinish(), true);
     stopp->final();
     delete stopp;
     if (fails) return 1;

@@ -177,8 +177,9 @@ evaluated during elaboration. A report always lowers to a display: a literal
 message is printed, while a non-literal one falls back to the text ``report``
 (an assertion falls back to ``Assertion failed``) without dropping the
 statement. A report or failing assertion of ``severity failure`` stops the run
-there like ``$fatal``, so the simulation exits with a non-zero status. General
-simulation-control semantics are not modeled.
+there like ``$fatal``, so the simulation exits with a non-zero status.
+``std.env.finish`` and ``std.env.stop`` both end the run with status zero;
+a status argument is ignored.
 
 Timing
 ~~~~~~
