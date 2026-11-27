@@ -58,7 +58,12 @@ ENTITY_RE = re.compile(r'^\s*entity\s+(\w+)\s+is\b', re.I | re.M)
 GHDL_MSG_RE = re.compile(r':@\S+:\((?:report|assertion) (\w+)\): ?(.*)$')
 NVC_MSG_RE = re.compile(r'^\*\* (Note|Warning|Error|Fatal|Failure): \S+: (.*)$')
 OURS_ASSERT_TEXTS = {'assertion violation', 'assertion failed'}
-OURS_FATAL_RE = re.compile(r'^\[\d+\] %(?:fatal|error): \S+: assertion failed in \S+: ?(.*)$')
+# Our own report and assertion output, as V3Assert formats it:
+# "[time] -Info: file:line: scope: text" or "[time] %Error: file:line: Assertion failed in
+# scope: text", with %Warning, %Error and %Fatal for the other severities
+OURS_MSG_RE = re.compile(r'^\[\d+\] (?:(?P<info>-Info)|%(?P<sev>Warning|Error|Fatal)): \S+:\d+: '
+                         r'(?:Assertion failed in )?\S+: (?P<text>.*)$')
+OURS_SEVERITY = {'Warning': 'warning', 'Error': 'error', 'Fatal': 'failure'}
 # Diagnostics for constructs the frontend refuses without the word Unsupported
 REFUSED_RE = re.compile(r"unknown identifier 'now'")
 GHDL_UNPORTABLE = re.compile(r'^(--ieee|--std=(?!\d)|-fsynopsys|-frelaxed|--force-analysis|-P|--work)')
@@ -76,6 +81,7 @@ class Case:
         self.generics: List[str] = []  # 'NAME=VALUE'
         self.stop_time: Optional[str] = None
         self.run = True  # False: analysis and elaboration only
+        self.expect_fail = False  # The test's own list says analysis or elaboration fails
         self.skip: Optional[str] = None
         self.relaxed = False
 
@@ -108,9 +114,11 @@ def load_nvc(nvc_dir):
                 case.std = opt
             elif opt == 'stop':
                 case.stop_time = val
+            elif opt == 'fail':
+                case.expect_fail = True
             elif opt.startswith('g') and val:
                 case.generics.append(opt[1:] + '=' + val)
-            elif opt in ('normal', 'gold', 'fail', 'slow', 'seed', 'dump-arrays', 'O0'):
+            elif opt in ('normal', 'gold', 'slow', 'seed', 'dump-arrays', 'O0'):
                 pass
             else:
                 case.skip = 'nvc flag ' + opt
@@ -385,11 +393,10 @@ def parse_messages(tool, out):
         elif tool == 'nvc':
             match = NVC_MSG_RE.match(line)
         else:
-            stripped = line.strip()
-            if not stripped or stripped.startswith('- ') or stripped.startswith('%Warning'):
-                continue
-            fatal = OURS_FATAL_RE.match(stripped)
-            msgs.append(['failure' if fatal else '?', fatal.group(1) if fatal else stripped])
+            match = OURS_MSG_RE.match(line.strip())
+            if match:
+                sev = 'note' if match.group('info') else OURS_SEVERITY[match.group('sev')]
+                msgs.append([sev, match.group('text')])
             continue
         if match and not re.fullmatch(r'(finish|stop) called', match.group(2).strip(), re.I):
             msgs.append([match.group(1).lower(), match.group(2).strip()])
@@ -433,7 +440,7 @@ def run_ours(case, work, tools):
 # ---------------------------------------------------------------- classification
 
 
-def classify_analysis(ref_g, ref_n, ours):
+def classify_analysis(case, ref_g, ref_n, ours):
     """Worst bucket over the steps, with the first message behind it."""
     worst = ('MATCH', '')
     for idx, (vg, vn) in enumerate(zip(ref_g, ref_n)):
@@ -447,11 +454,12 @@ def classify_analysis(ref_g, ref_n, ours):
             bucket, msg = 'CRASH', vo[1]
         elif vg[0] == 'ok' and vo[0] == 'unsup':
             bucket, msg = 'UNSUP', vo[1]
-        elif vg[0] == 'ok' and vo[0] == 'error':
+        elif vg[0] == 'ok' and vo[0] == 'error' and not case.expect_fail:
             bucket, msg = 'REJECTS_LEGAL', vo[1]
         elif vg[0] == 'error' and vo[0] == 'ok':
             bucket, msg = 'ACCEPTS_ILLEGAL', 'step %d: %s' % (idx, vg[1])
         else:
+            # Step agrees with the references, or a `fail` test's rejection is expected
             continue
         if SEVERITY.index(bucket) < SEVERITY.index(worst[0]):
             worst = (bucket, msg)
@@ -487,7 +495,9 @@ def first_diff(left, right, lname, rname):
         lhs = left[idx] if idx < len(left) else '<end>'
         rhs = right[idx] if idx < len(right) else '<end>'
         if lhs != rhs:
-            return 'msg %d: %s=%r %s=%r' % (idx, lname, lhs[:60], rname, rhs[:60])
+            # Quote by hand: repr would switch to double quotes around a ' in the text,
+            # which a KNOWN rule matching ours='...' would not see
+            return "msg %d: %s='%s' %s='%s'" % (idx, lname, lhs[:60], rname, rhs[:60])
     return ''
 
 
@@ -549,7 +559,7 @@ def do_case(case, tools, known):
                    lambda: ref_analysis('nvc', case, work / 'nvc', tools))
     ours = cached(tools, store, 'ours_an', case, ['ours'],
                   lambda: ours_analysis(case, work / 'ours', tools, ref_g))
-    bucket, msg = classify_analysis(ref_g, ref_n, ours)
+    bucket, msg = classify_analysis(case, ref_g, ref_n, ours)
     ran = ''
     all_ok = all(v[0] == 'ok' for v in ref_g) and all(v[0] == 'ok' for v in ref_n) and all(
         v[0] == 'ok' for v in ours)
