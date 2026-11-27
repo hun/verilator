@@ -4085,13 +4085,13 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
         return false;
     };
     if (expr.args.empty() || expr.kind == Expr::AGG_OTHERS) return refuse();
-    AstNodeExpr* const valuep = lowerExpr(*expr.args.front(), nullptr);
-    if (!valuep) return false;  // The value reported its own error
-    const VType elem = typeOfDType(valuep->dtypep());
-    valuep->deleteTree();
-    if (elem.kind != VType::LOGIC && elem.kind != VType::BIT) return refuse();
     int64_t lo = 0;
     int64_t hi = -1;
+    // The index direction of the aggregate is the direction of a range choice whose value
+    // is of the aggregate's type (IEEE 1076-2008 9.3.3.3); no such choice leaves it ascending
+    bool ascending = true;
+    VBasicDTypeKwd elemKwd = VBasicDTypeKwd::LOGIC;
+    bool haveElem = false;
     if (expr.kind == Expr::AGG_POSITIONAL) {
         // Each positional association covers one element, or the bits of one literal
         int count = 0;
@@ -4100,19 +4100,32 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
                                                             : 1;
         }
         hi = count - 1;
+        AstNodeExpr* const valuep = lowerExpr(*expr.args.front(), nullptr);
+        if (!valuep) return false;  // The value reported its own error
+        const VType elem = typeOfDType(valuep->dtypep());
+        valuep->deleteTree();
+        if (elem.kind != VType::LOGIC && elem.kind != VType::BIT) return refuse();
+        elemKwd = elem.kwd;
     } else {
+        bool haveDirection = false;
         for (size_t i = 0; i < expr.args.size(); ++i) {
+            AstNodeExpr* const sidep = lowerExpr(*expr.args[i], nullptr);
+            if (!sidep) return false;  // The value reported its own error
+            const int valueWidth = sidep->width();
+            const VType valueType = typeOfLowered(*expr.args[i], sidep);
+            sidep->deleteTree();
             for (const ExprP& choicep : expr.choices[i]) {
                 int64_t low = 0;
                 int64_t high = 0;
+                bool range = false;
+                bool rangeAscending = true;
                 if (choicep->kind == Expr::SLICE) {
                     // The bounds may be folded calls, e.g. `(log2(SIZE) - 1 downto 0 => '0')`
                     if (!staticIntFold(choicep->b, low) || !staticIntFold(choicep->c, high)) {
                         return refuse();
                     }
-                    // A choice names its bounds in its own direction: `7 downto 4` covers
-                    // the same elements as `4 to 7`, so only the span fixes the width
-                    if (low > high) std::swap(low, high);
+                    range = true;
+                    rangeAscending = choicep->text == "to";
                 } else if (choicep->kind == Expr::ATTR
                            && (choicep->text == "range" || choicep->text == "reverse_range")
                            && choicep->a) {
@@ -4124,12 +4137,39 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
                     }
                     low = std::min(rangeType.left, rangeType.right);
                     high = std::max(rangeType.left, rangeType.right);
+                    range = true;
+                    rangeAscending = rangeType.ascending == (choicep->text == "range");
                 } else if (choicep->kind == Expr::NAME && choicep->text == "others") {
                     return refuse();
                 } else if (!staticIntFold(choicep, high)) {
                     return refuse();
                 } else {
                     low = high;
+                }
+                // A choice names its bounds in its own direction: `7 downto 4` covers
+                // the same elements as `4 to 7`, so only the span fixes the width
+                if (low > high) std::swap(low, high);
+                const int64_t span = high - low + 1;
+                // A range choice covering exactly the value's elements makes that value one
+                // of the aggregate's type; any other wide value is an element that a wider
+                // element type would need, which this position does not give
+                const bool arrayValue = range && span > 1 && span == valueWidth;
+                if (range && valueWidth > 1 && !arrayValue) return refuse();
+                if (arrayValue) {
+                    if (!haveDirection) {
+                        haveDirection = true;
+                        ascending = rangeAscending;
+                    }
+                    if (!haveElem) {
+                        elemKwd = elementType(valueType, flp).kwd;
+                        haveElem = true;
+                    }
+                } else if (!haveElem) {
+                    if (valueType.kind != VType::LOGIC && valueType.kind != VType::BIT) {
+                        return refuse();
+                    }
+                    elemKwd = valueType.kwd;
+                    haveElem = true;
                 }
                 if (hi < 0) {
                     lo = low;
@@ -4140,13 +4180,13 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
                 }
             }
         }
-        if (hi < 0) return refuse();
+        if (!haveElem || hi < 0) return refuse();
     }
-    out = vectorType(flp, elem.kwd, VSigning::UNSIGNED, static_cast<int>(hi - lo + 1));
-    out.left = static_cast<int>(lo);
-    out.right = static_cast<int>(hi);
-    out.ascending = true;
-    out.dtp = findVector(flp, elem.kwd, VSigning::UNSIGNED, out.left, out.right, true);
+    out = vectorType(flp, elemKwd, VSigning::UNSIGNED, static_cast<int>(hi - lo + 1));
+    out.left = static_cast<int>(ascending ? lo : hi);
+    out.right = static_cast<int>(ascending ? hi : lo);
+    out.ascending = ascending;
+    out.dtp = findVector(flp, elemKwd, VSigning::UNSIGNED, out.left, out.right, ascending);
     return true;
 }
 
