@@ -212,7 +212,9 @@ void V3LinkLevel::wrapTopCell(AstNetlist* rootp) {
     AstNodeModule* const newmodp = rootp->modulesp();
     UASSERT_OBJ(newmodp && newmodp->isTop(), rootp, "No TOP module found to insert under");
 
-    // Find all duplicate signal names (if multitop)
+    // Find all duplicate signal names (if multitop), and the signals that name their own
+    // module: a class may not have a member of its own name, and the wrapper cell's name
+    // is the module's
     using NameSet = std::unordered_set<std::string>;
     NameSet ioNames;
     NameSet dupNames;
@@ -223,7 +225,8 @@ void V3LinkLevel::wrapTopCell(AstNetlist* rootp) {
         for (AstNode* const subnodep : oldmodp->stmtspList()) {
             if (AstVar* const oldvarp = VN_CAST(subnodep, Var)) {
                 if (oldvarp->isIO()) {
-                    if (!ioNames.insert(oldvarp->name()).second) {
+                    if (!ioNames.insert(oldvarp->name()).second
+                        || oldvarp->name() == oldmodp->name()) {
                         // UINFO(8, "Multitop dup I/O found: " << oldvarp);
                         dupNames.insert(oldvarp->name());
                     }

@@ -165,6 +165,13 @@ What the C++ side sees:
   port. A testbench uses the prefixed name. The warning is an error unless
   it is disabled with ``-Wno-SYMRSVDWORD``, or the port is renamed.
 
+- A port of the top entity with the entity's own name is legal VHDL, as the
+  port is declared in the entity's declarative region (IEEE 1076-2008 12.1).
+  A C++ class may not have a member of its own name, so the class member is
+  named ``<entity>__02E<port>``, as a duplicate port of multiple tops is; a
+  C++ testbench drives it under that name. Inside the design the port keeps
+  its name.
+
 - The model is two-state: a signal that VHDL would leave at ``'U'`` starts
   at 0 in the model. See the known divergences in :doc:`limitations` for
   what this means for metavalue checks and resolution.
