@@ -597,7 +597,12 @@ class Lowering final {
     VType typeOfLowered(const Expr& expr, AstNodeExpr* nodep) const {
         UASSERT_OBJ(nodep->dtypep(), nodep, "VHDL expression has no data type");
         VType type;
-        if (typeOfDesignator(expr, type) && type.width == nodep->width()) return type;
+        // A null array is one placeholder bit wide in the packed model, so its declared
+        // zero length is the type to keep (IEEE 1076-2008 5.2.1)
+        if (typeOfDesignator(expr, type)
+            && (type.width == nodep->width() || (type.isVector() && type.width == 0))) {
+            return type;
+        }
         const Expr* structp = &expr;
         while (structp->kind == Expr::PAREN && structp->a) structp = structp->a.get();
         const auto exprIt = m_exprTypes.find(structp);

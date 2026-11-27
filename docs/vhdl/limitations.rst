@@ -229,10 +229,15 @@ package ``float_pkg``;
 user-defined resolution functions; allocators; multi-dimensional
 ports; ``linkage`` ports, ``disconnect`` and ``guarded`` signals; embedded
 other-language source; and general timing constructs. VHDL-2019 is outside the
-baseline except for mode views of a record (see below). Zero-width arrays are
-supported as empty values in whole-array assignments and as an aggregate
-assignment target, and a slice with a static null range converted by ``to_integer`` gives 0 as
-numeric_std does; other uses are not modeled.
+baseline except for mode views of a record (see below). A zero-width array is
+modeled as an empty value: whole-array assignments to one are a no-op, it takes
+no bits as an aggregate assignment target, a null string literal has a zero
+length and the bounds its index subtype gives it, and two null arrays compare by
+their lengths, so two of the same type are equal. A null ``unsigned`` or
+``signed`` compares like its numeric_std body, which reports false for ``=``. A
+slice with a static null range converted by ``to_integer`` gives 0 as
+numeric_std does. Using a zero-width value as a bit vector, such as indexing or
+slicing it, is not modeled.
 
 These are parsed and then refused: a resolution function in a subtype indication (only
 ``resolved`` on ``std_ulogic`` is known), a ``wait`` with a timeout, a ``wait on`` part of a signal,

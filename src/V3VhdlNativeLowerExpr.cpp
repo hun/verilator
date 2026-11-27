@@ -192,6 +192,36 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     const bool builtinVector = expr.text == "std_logic_vector" || expr.text == "std_ulogic_vector"
                                || expr.text == "bit_vector" || expr.text == "unsigned"
                                || expr.text == "signed";
+    // A null string literal has no elements, so its bounds are the index subtype's left
+    // and the value before it (IEEE 1076-2008 9.3.2, 5.2.1). A packed value cannot be zero
+    // bits wide, so the empty value is one bit and the bounds live in the recorded VHDL type
+    const Expr* nullOperandp = expr.a.get();
+    while (nullOperandp->kind == Expr::PAREN && nullOperandp->a) {
+        nullOperandp = nullOperandp->a.get();
+    }
+    if (nullOperandp->kind == Expr::BITS_LIT && nullOperandp->bits.empty()
+        && (builtinVector || expr.text == "string")) {
+        const bool stringMark = expr.text == "string";
+        VType nullType = stringMark ? stringType(flp, 0)
+                                    : vectorType(flp,
+                                                 expr.text == "bit_vector" ? VBasicDTypeKwd::BIT
+                                                                           : VBasicDTypeKwd::LOGIC,
+                                                 vectorSigning(expr.text), 0);
+        if (!stringMark) {
+            nullType.left = 0;
+            nullType.right = -1;
+            nullType.ascending = true;
+        }
+        VType placeholder = nullType;
+        placeholder.width = 1;
+        placeholder.left = 0;
+        placeholder.right = 0;
+        placeholder.ascending = false;
+        placeholder.dtp = findVectorWidth(flp, placeholder.kwd, placeholder.signing, 1);
+        AstConst* const valuep = makeBitsConst(flp, placeholder.dtp, std::string{"0"});
+        m_exprTypes[&expr] = LoweredType{valuep, nullType};
+        return valuep;
+    }
     const bool aggregateOperand
         = expr.a->kind == Expr::AGG_POSITIONAL || expr.a->kind == Expr::AGG_NAMED;
     AstNodeExpr* valuep = nullptr;
@@ -1131,6 +1161,19 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
         ip->dtypep(bitDtp);
         return ip;
     }
+    // numeric_std's relational operators return false for a null operand, and "/=" true,
+    // as its body warns, rather than comparing bit patterns (IEEE 1076.3)
+    const auto nullNumeric = [](const VType& t) {
+        return t.isVector() && t.width == 0 && t.signing != VSigning::NOSIGN;
+    };
+    if (nullNumeric(lt) || nullNumeric(rt)) {
+        lp->deleteTree();
+        rp->deleteTree();
+        AstConst* const resultp
+            = new AstConst{flp, V3Number{flp, 1, static_cast<uint32_t>(cmpOp == "/=")}};
+        resultp->dtypep(bitDtp);
+        return resultp;
+    }
     reconcileRelationOperands(flp, expr, ops);
     reSignBitStringLiteral(flp, *expr.a, lp, lt, rt);
     reSignBitStringLiteral(flp, *expr.b, rp, rt, lt);
@@ -1177,15 +1220,16 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
     // VHDL array equality: different lengths are unequal, equal lengths compare
     // element by element. A packed bitwise identity comparison is the same test.
     if ((cmpOp == "=" || cmpOp == "/=") && lt.isVhdlArray() && rt.isVhdlArray()) {
-        if (lt.width != rt.width) {
+        if (lt.width == 0 && rt.width == 0) {
+            // Two null arrays of the same type are equal (IEEE 1076-2008 9.2.3)
             lp->deleteTree();
             rp->deleteTree();
             AstConst* const resultp
-                = new AstConst{flp, V3Number{flp, 1, static_cast<uint32_t>(cmpOp == "/=")}};
+                = new AstConst{flp, V3Number{flp, 1, static_cast<uint32_t>(cmpOp == "=")}};
             resultp->dtypep(bitDtp);
             return resultp;
         }
-        if (lt.width == 0) {
+        if (lt.width != rt.width) {
             lp->deleteTree();
             rp->deleteTree();
             AstConst* const resultp

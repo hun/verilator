@@ -236,12 +236,14 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
         valuep = lowerExpr(init, nullptr);
         if (!valuep) return false;
+        // A null value keeps the bounds recorded while its expression was lowered
+        const VType valueType = typeOfLowered(init, valuep);
         if (AstConst* const foldedp = foldStatic(valuep)) {
             if (foldedp != valuep) valuep->deleteTree();
             valuep = foldedp;
         }
-        const VType valueType = typeOfLowered(init, valuep);
-        const bool keepsBounds = valueType.isVector() && valueType.width == valuep->width();
+        const bool keepsBounds
+            = valueType.isVector() && (valueType.width == 0 || valueType.width == valuep->width());
         TypeSpec bounded = copySpec(type);
         bounded.hasRange = true;
         bounded.ascending = keepsBounds ? valueType.ascending : false;
