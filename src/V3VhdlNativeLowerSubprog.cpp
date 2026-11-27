@@ -92,6 +92,10 @@ void Lowering::registerComponents(const std::vector<ComponentDecl>& components) 
 void Lowering::registerSubprograms(const std::vector<SubprogramDecl>& decls, int frame,
                                    bool processLocal) {
     for (const SubprogramDecl& decl : decls) {
+        // The signature's type marks are declared in the same declarative region, so a
+        // standard package's type there needs this unit's use clause (IEEE 1076-2008 12.4)
+        for (const FormalDecl& formal : decl.formals) checkStdTypeVisible(formal.type);
+        if (decl.kind == SubprogramDecl::FUNCTION) checkStdTypeVisible(decl.returnType);
         m_imported.erase(decl.name);  // The local declaration shadows the package member
         std::vector<SubprogramRef>& refs = m_subprograms[decl.name];
         // A specification and its completing body are one subprogram; two bodies of one

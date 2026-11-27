@@ -25,6 +25,9 @@ package body util is
   end function;
 end package body;
 
+library ieee;
+use ieee.numeric_std.all;
+
 package pk is
   function doubled(v : unsigned) return unsigned;
 end package;

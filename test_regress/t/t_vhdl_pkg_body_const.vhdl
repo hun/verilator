@@ -13,6 +13,9 @@
 -- the bodies of the same package, and a specification constant whose initializer calls
 -- such a function has to wait for the pass that reads the body.
 
+library ieee;
+use ieee.std_logic_1164.all;
+
 package pkg_a is
   function tag(i : integer) return string;
   function bits(i : integer) return std_logic_vector;

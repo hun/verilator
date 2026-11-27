@@ -2024,6 +2024,13 @@ bool Lowering::resolveType(const TypeSpec& spec, VType& out) {
     return resolveTypePredefined(spec, mark, out);
 }
 
+bool Lowering::checkStdTypeVisible(const TypeSpec& spec) {
+    // A mark the name of an object supersedes resolves through that object, so only a
+    // written type mark is checked here
+    if (spec.mark.empty()) return true;
+    return checkStdTypeVisible(spec, spec.mark);
+}
+
 bool Lowering::checkStdTypeVisible(const TypeSpec& spec, const std::string& mark) {
     // The packages that declare each type of the IEEE libraries; the types of package
     // STANDARD are always visible

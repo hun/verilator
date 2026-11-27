@@ -751,6 +751,7 @@ class Lowering final {
     bool resolveTypePredefined(const TypeSpec& spec, const std::string& mark, VType& out);
     //! Whether a use clause or a qualified name makes a type of a standard package visible
     bool checkStdTypeVisible(const TypeSpec& spec, const std::string& mark);
+    bool checkStdTypeVisible(const TypeSpec& spec);
     void registerType(const TypeDecl& decl);
     bool registerViewType(const TypeDecl& decl, VType& type);
     static bool notATypeView(FileLine* flp, const std::string& mark);

@@ -26,6 +26,9 @@ package body util is
   end function;
 end package body;
 
+library ieee;
+use ieee.numeric_std.all;
+
 package p is
   function heavy(v : unsigned) return unsigned;
 end package;
