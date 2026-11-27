@@ -2853,16 +2853,17 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
             emitDelayedOnce(stmt, ltype, lhsp, rhsp);
             return;
         }
-        // A concurrent delayed assignment repeats: it waits, then drives the target
-        AstNodeStmt* const assignp = new AstAssign{stmt.flp, lhsp, rhsp};
+        // A concurrent assignment delays each change of its value, which is the inertial
+        // delay a Verilog continuous assignment has (IEEE 1076-2008 10.5.2.1)
         AstNodeStmt* const delayp = lowerDelay(*stmt.delay, stmt.flp);
         if (!delayp) {
-            assignp->deleteTree();
+            lhsp->deleteTree();
+            rhsp->deleteTree();
             return;
         }
-        AstNodeStmt* const bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(delayp, assignp);
         m_modp->addStmtsp(
-            new AstAlways{stmt.flp, VAlwaysKwd::ALWAYS, nullptr, takePendingFor(bodyp)});
+            new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr,
+                          takePendingFor(new AstAssignW{stmt.flp, lhsp, rhsp, delayp})});
         return;
     }
     m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr,

@@ -185,8 +185,10 @@ Timing
 
 ``wait for`` is supported: a timed process lowers to an initial block that
 repeats after an ``AstDelay``. A nonzero ``after`` on a concurrent signal
-assignment is also supported and lowers to a timed always block. Both delays
-keep their absolute VHDL time whatever :vlopt:`--timescale` says. A delay may be
+assignment is also supported: it lowers to a delayed continuous assignment, so
+the target takes each change of the value one delay later, and a pulse shorter
+than the delay never reaches it (the inertial delay of IEEE 1076-2008 10.5.2.1).
+Both delays keep their absolute VHDL time whatever :vlopt:`--timescale` says. A delay may be
 computed at run time, such as ``wait for n * 10 ns`` with ``n`` a signal. A zero
 ``after`` in a process body is a delta; a nonzero one there is refused, as are
 ``transport``, ``inertial`` and ``reject``. A process with more than one ``wait``,
