@@ -791,6 +791,13 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
             failed = true;
             break;
         }
+        // A null-range array has no elements, so it takes no bits of the value and writes
+        // nothing (IEEE 1076-2008 5.3.2, 10.5); its packed dtype would give it two bits
+        VType elementType;
+        if (typeOfDesignator(*elementp, elementType) && elementType.isVector()
+            && elementType.width == 0) {
+            continue;
+        }
         AstNodeExpr* const lhsp = lowerDesignator(*elementp, true);
         if (!lhsp) {
             failed = true;

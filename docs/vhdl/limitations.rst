@@ -226,7 +226,8 @@ user-defined resolution functions; allocators; multi-dimensional
 ports; ``linkage`` ports, ``disconnect`` and ``guarded`` signals; embedded
 other-language source; and general timing constructs. VHDL-2019 is outside the
 baseline except for mode views of a record (see below). Zero-width arrays are
-supported as empty values only in whole-array assignments, and a slice with a static null range converted by ``to_integer`` gives 0 as
+supported as empty values in whole-array assignments and as an aggregate
+assignment target, and a slice with a static null range converted by ``to_integer`` gives 0 as
 numeric_std does; other uses are not modeled.
 
 These are parsed and then refused: a resolution function in a subtype indication (only
