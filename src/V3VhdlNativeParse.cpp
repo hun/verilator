@@ -33,6 +33,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -478,8 +479,9 @@ class Parser final {
     ExprP parseDesignator();
     bool parseRange(TypeSpec& type);
     //! Consume `severity <note|warning|error|failure>`, which decides if the run stops
-    Stmt::Severity parseSeverityValue();
-    void parseSeverity(Stmt& stmt);
+    //! Returns `none` when there is no severity clause
+    std::optional<Stmt::Severity> parseSeverityValue();
+    void parseSeverity(Stmt& stmt, Stmt::Severity defaultSeverity);
     void parseTypeSpec(TypeSpec& type);
     //! The `name(range)` list of a record constraint
     bool parseMemberConstraints(TypeSpec& type);
@@ -1072,8 +1074,8 @@ ExprP Parser::parseDesignator() {
 }
 
 //! Consume `severity <note|warning|error|failure>`; only failure ends the run
-Stmt::Severity Parser::parseSeverityValue() {
-    if (!acceptId("severity")) return Stmt::SEV_NOTE;
+std::optional<Stmt::Severity> Parser::parseSeverityValue() {
+    if (!acceptId("severity")) return std::nullopt;  // No clause, so the caller's default holds
     Token severityTok;
     if (!takeId(severityTok)) return Stmt::SEV_NOTE;
     if (severityTok.text == "warning") return Stmt::SEV_WARNING;
@@ -1086,7 +1088,9 @@ Stmt::Severity Parser::parseSeverityValue() {
 }
 
 //! Consume the severity of a report or an assert, if it has one
-void Parser::parseSeverity(Stmt& stmt) { stmt.severity = parseSeverityValue(); }
+void Parser::parseSeverity(Stmt& stmt, Stmt::Severity defaultSeverity) {
+    stmt.severity = parseSeverityValue().value_or(defaultSeverity);
+}
 
 bool Parser::parseRange(TypeSpec& type) {
     if (!type.flp) type.flp = m_cur.flp;  // An index constraint has no mark to take one from
@@ -3015,7 +3019,7 @@ void Parser::parseConcurrentAssert(FileLine* flp, Architecture& arch) {
         --m_stringContext;
         if (!conc->value) return;
     }
-    conc->severity = parseSeverityValue();
+    conc->severity = parseSeverityValue().value_or(Stmt::SEV_ERROR);
     if (!acceptSym(";")) error("expected ';' after 'assert'");
     arch.stmts.push_back(std::move(conc));
 }
@@ -3453,7 +3457,7 @@ StmtP Parser::parseSequentialReportAssertReturn(FileLine* flp) {
         stmt->value = parseExpr();  // The message
         --m_stringContext;
         if (!stmt->value) return nullptr;
-        parseSeverity(*stmt);
+        parseSeverity(*stmt, Stmt::SEV_NOTE);
         expectSym(";");
         return stmt;
     }
@@ -3469,7 +3473,7 @@ StmtP Parser::parseSequentialReportAssertReturn(FileLine* flp) {
             --m_stringContext;
             if (!stmt->message) return nullptr;
         }
-        parseSeverity(*stmt);
+        parseSeverity(*stmt, Stmt::SEV_ERROR);
         expectSym(";");
         return stmt;
     }

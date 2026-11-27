@@ -224,10 +224,13 @@ the full or the bare name, and a status argument is ignored: there is no
 interactive mode to stop into (IEEE 1076-2008 16.5). A literal message is kept whole as a
 string, whatever its characters are -- the parser does not retype it as a bit
 string. A non-literal message is not modelled, but the statement still runs: its
-text falls back to ``report`` (or to ``Assertion failed`` for an assertion). A
-report or assertion of ``severity failure`` lowers like ``$fatal``: a
-``DT_FATAL`` display and a fatal ``AstStop`` at the statement. A process whose
-only stopper is such a failure runs once, at time zero.
+text falls back to ``report`` (or to ``Assertion violation.`` for an assertion).
+The severity selects the display type: ``DT_INFO`` for a note, ``DT_WARNING``
+and ``DT_ERROR`` for a warning and an error, which ``V3Assert`` turns into the
+usual time, file and line prefix, and ``DT_FATAL`` for a failure. Only a failure
+ends the run: it lowers like ``$fatal``, a ``DT_FATAL`` display and a fatal
+``AstStop`` at the statement. A process whose only stopper is such a failure
+runs once, at time zero.
 
 --------------------------
 The pre-width AST contract

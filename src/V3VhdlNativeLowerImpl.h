@@ -1399,6 +1399,8 @@ class Lowering final {
     void appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp);
     AstDisplay* reportDisplay(FileLine* flp, VDisplayType type, const Expr* messagep,
                               const char* fallback);
+    //! The display type a report or an assert of this severity prints with
+    static VDisplayType severityDisplayType(Stmt::Severity severity);
     AstNodeStmt* lowerReport(const Stmt& stmt);
     //! A failing assertion reports, and `severity failure` ends the run
     AstNodeStmt* lowerAssert(const Stmt& stmt);

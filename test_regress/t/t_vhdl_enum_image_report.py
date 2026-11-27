@@ -18,8 +18,8 @@ test.compile(make_top_shell=False,
 
 test.execute()
 
-test.file_grep(test.run_log_filename, r'^state idle$')
-test.file_grep(test.run_log_filename, r'^state run$')
-test.file_grep(test.run_log_filename, r'^state done$')
+test.file_grep(test.run_log_filename, r'-Info: .*: state idle$')
+test.file_grep(test.run_log_filename, r'-Info: .*: state run$')
+test.file_grep(test.run_log_filename, r'-Info: .*: state done$')
 
 test.passes()

@@ -1,0 +1,8 @@
+[0] -Info: t_vhdl_report_severity.vhdl:21: t_vhdl_report_severity: a note
+[0] %Warning: t_vhdl_report_severity.vhdl:22: t_vhdl_report_severity: a warning
+[0] %Error: t_vhdl_report_severity.vhdl:23: Assertion failed in t_vhdl_report_severity: an error
+[0] -Info: t_vhdl_report_severity.vhdl:24: t_vhdl_report_severity: a failing note
+[0] %Warning: t_vhdl_report_severity.vhdl:25: t_vhdl_report_severity: a failing warning
+[0] %Error: t_vhdl_report_severity.vhdl:26: Assertion failed in t_vhdl_report_severity: a failing error
+[0] %Error: t_vhdl_report_severity.vhdl:27: Assertion failed in t_vhdl_report_severity: Assertion violation.
+[0] -Info: t_vhdl_report_severity.vhdl:28: t_vhdl_report_severity: *-* All Finished *-*

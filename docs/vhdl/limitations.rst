@@ -175,9 +175,13 @@ Assertions and reports
 ``assert`` and ``report`` syntax is accepted. Static assertions may be
 evaluated during elaboration. A report always lowers to a display: a literal
 message is printed, while a non-literal one falls back to the text ``report``
-(an assertion falls back to ``Assertion failed``) without dropping the
-statement. A report or failing assertion of ``severity failure`` stops the run
-there like ``$fatal``, so the simulation exits with a non-zero status.
+(an assertion falls back to ``Assertion violation.``) without dropping the
+statement. The severity picks the printed prefix: a note is ``-Info``, a
+warning ``%Warning`` and an error ``%Error``, each with the time, file and
+line, as for a SystemVerilog ``$info``, ``$warning`` and ``$error``. An error
+does not stop the run, as a VHDL implementation continues after it. A report
+or failing assertion of ``severity failure`` stops the run there like
+``$fatal``, so the simulation exits with a non-zero status.
 ``std.env.finish`` and ``std.env.stop`` both end the run with status zero;
 a status argument is ignored.
 

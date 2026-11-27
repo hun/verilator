@@ -2215,6 +2215,18 @@ AstDisplay* Lowering::reportDisplay(FileLine* flp, VDisplayType type, const Expr
     return new AstDisplay{flp, type, fmt, nullptr, argsp, 'd'};
 }
 
+VDisplayType Lowering::severityDisplayType(Stmt::Severity severity) {
+    // V3Assert turns these into the usual time, file and line prefix; only a failure
+    // ends the run, so an error prints as one and the process goes on (IEEE 1076-2008 10.3)
+    switch (severity) {
+    case Stmt::SEV_WARNING: return VDisplayType::DT_WARNING;
+    case Stmt::SEV_ERROR: return VDisplayType::DT_ERROR;
+    case Stmt::SEV_FAILURE: return VDisplayType::DT_FATAL;
+    case Stmt::SEV_NOTE: break;
+    }
+    return VDisplayType::DT_INFO;
+}
+
 AstNodeStmt* Lowering::lowerReport(const Stmt& stmt) {
     // A computed message is not modelled, but the statement still executes: dropping it
     // would also drop a `severity failure` termination (IEEE 1076-2008 10.4)
@@ -2222,8 +2234,7 @@ AstNodeStmt* Lowering::lowerReport(const Stmt& stmt) {
     // other severities only report
     const bool failure = stmt.severity == Stmt::SEV_FAILURE;
     AstNodeStmt* const displayp
-        = reportDisplay(stmt.flp, failure ? VDisplayType::DT_FATAL : VDisplayType::DT_DISPLAY,
-                        stmt.value.get(), "report");
+        = reportDisplay(stmt.flp, severityDisplayType(stmt.severity), stmt.value.get(), "report");
     if (failure) {
         return AstNode::addNext<AstNodeStmt, AstNodeStmt>(displayp, new AstStop{stmt.flp, true});
     }
@@ -2246,8 +2257,7 @@ AstNodeStmt* Lowering::assertBody(FileLine* flp, const Expr& condition, const Ex
     failp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
     const bool failure = severity == Stmt::SEV_FAILURE;
     AstNodeStmt* bodyp
-        = reportDisplay(flp, failure ? VDisplayType::DT_FATAL : VDisplayType::DT_DISPLAY, messagep,
-                        "Assertion failed");
+        = reportDisplay(flp, severityDisplayType(severity), messagep, "Assertion violation.");
     if (failure) bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, new AstStop{flp, true});
     return new AstIf{flp, failp, bodyp, nullptr};
 }
