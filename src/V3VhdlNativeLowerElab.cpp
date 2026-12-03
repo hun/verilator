@@ -375,7 +375,14 @@ bool Lowering::rejectAmbiguous(FileLine* flp, const std::string& folded,
 //! visibility is reused while both are unchanged.
 void Lowering::importInlineScope(const std::string& name) {
     m_actualTypes.clear();
-    const std::array<const void*, 14> callerBases = importBases();
+    // Both callers import right after taking the caller's scope, before writing to it, so
+    // the identities below name every entry the frozen visibility depends on
+    UASSERT(!m_scope.pending() && !m_types.pending() && !m_ambiguousTypes.pending()
+                && !m_ambiguousLiterals.pending() && !m_consts.pending()
+                && !m_constValues.pending() && !m_constTypes.pending() && !m_enumConsts.pending()
+                && !m_subprograms.pending() && !m_components.pending() && !m_stdUses.pending(),
+            "VHDL inline scope import onto a table written since its snapshot");
+    const std::array<size_t, 14> callerBases = importBases();
     const std::string cacheKey = m_unitName + "\n" + name;
     if (m_packagesp) {
         const auto cachedIt = m_inlineVisibilities.find(cacheKey);

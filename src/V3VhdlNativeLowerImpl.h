@@ -30,7 +30,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -117,6 +116,13 @@ struct GenericBinding final {
 };
 using GenericBindings = std::map<std::string, GenericBinding>;
 
+//! A serial no layer ever reuses, so an identity names a layer even after it is freed.
+//! Serials start at 1: 0 is the identity of a table with no frozen entries.
+inline size_t nextLayerSerial() {
+    static size_t next = 1;
+    return next++;  // The lowerer is single-threaded
+}
+
 //! A table whose snapshot costs O(written): the entries in force are an immutable chain of
 //! layers plus an overlay of entries written since the last snapshot. A snapshot moves the
 //! overlay into a new layer the snapshot and the table share, so neither copies entries.
@@ -165,6 +171,8 @@ public:
         m_overlay.clear();
         m_erased.clear();
     }
+    //! Whether a write since the last snapshot has not been frozen yet
+    bool pending() const { return !m_overlay.empty() || !m_erased.empty(); }
     //! Snapshot the entries in force; this table and the snapshot both continue from them
     LayeredMap snapshot() {
         LayeredMap snap;
@@ -173,6 +181,7 @@ public:
             return snap;
         }
         auto layerp = std::make_shared<Layer>();
+        layerp->serial = nextLayerSerial();
         layerp->parentp = std::move(m_basep);
         layerp->entries = std::move(m_overlay);
         layerp->erased = std::move(m_erased);
@@ -182,6 +191,7 @@ public:
             // chain stays owned here: an entry pointer taken before this snapshot must
             // not dangle.
             auto flattenedp = std::make_shared<Layer>();
+            flattenedp->serial = nextLayerSerial();
             flattenedp->entries = layerp->merge();
             flattenedp->retiredp = std::move(layerp);
             layerp = std::move(flattenedp);
@@ -199,8 +209,9 @@ public:
         const Map merged = materialize();
         for (const auto& entry : merged) fn(entry);
     }
-    //! Identity of the frozen entries: equal only for tables that share them
-    const void* identity() const { return m_basep.get(); }
+    //! Identity of the frozen entries: equal only for tables that share them, and never
+    //! reused by a later layer, so a freed layer cannot impersonate one
+    size_t identity() const { return m_basep ? m_basep->serial : 0; }
     //! The entries in force, in key order
     Map materialize() const {
         Map merged = m_basep ? m_basep->merge() : Map{};
@@ -214,6 +225,7 @@ private:
         std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
         //! The chain this layer collapsed, kept alive so pointers into it stay valid
         std::shared_ptr<const Layer> retiredp;
+        size_t serial = 0;  // Identity of this layer, unique for the whole run
         Map entries;  // Entries written since the parent
         std::set<Key> erased;  // Keys this layer hides from the parent
         int depth = 1;  // Layers to the root of the chain
@@ -275,6 +287,8 @@ public:
         m_inserted.clear();
         m_erased.clear();
     }
+    //! Whether a write since the last snapshot has not been frozen yet
+    bool pending() const { return !m_inserted.empty() || !m_erased.empty(); }
     LayeredSet snapshot() {
         LayeredSet snap;
         if (m_inserted.empty() && m_erased.empty()) {
@@ -282,12 +296,14 @@ public:
             return snap;
         }
         auto layerp = std::make_shared<Layer>();
+        layerp->serial = nextLayerSerial();
         layerp->parentp = std::move(m_basep);
         layerp->entries = std::move(m_inserted);
         layerp->erased = std::move(m_erased);
         layerp->depth = (layerp->parentp ? layerp->parentp->depth : 0) + 1;
         if (layerp->depth > MAX_LAYERS) {
             auto flattenedp = std::make_shared<Layer>();
+            flattenedp->serial = nextLayerSerial();
             flattenedp->entries = layerp->merge();
             flattenedp->retiredp = std::move(layerp);
             layerp = std::move(flattenedp);
@@ -298,8 +314,9 @@ public:
         m_erased.clear();
         return snap;
     }
-    //! Identity of the frozen entries: equal only for tables that share them
-    const void* identity() const { return m_basep.get(); }
+    //! Identity of the frozen entries: equal only for tables that share them, and never
+    //! reused by a later layer, so a freed layer cannot impersonate one
+    size_t identity() const { return m_basep ? m_basep->serial : 0; }
     //! The entries in force, in key order
     Set materialize() const {
         Set merged = m_basep ? m_basep->merge() : Set{};
@@ -313,6 +330,7 @@ private:
         std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
         //! The chain this layer collapsed, kept alive so pointers into it stay valid
         std::shared_ptr<const Layer> retiredp;
+        size_t serial = 0;  // Identity of this layer, unique for the whole run
         Set entries;  // Entries written since the parent
         std::set<Key> erased;  // Keys this layer hides from the parent
         int depth = 1;  // Layers to the root of the chain
@@ -397,11 +415,11 @@ class Lowering final {
     struct InlineVisibilityEntry final {
         const PackageTable::Impl* packagesp = nullptr;  // The package table it came from
         size_t serial = 0;  // Exports serial of that table when it was frozen
-        std::array<const void*, 14> baseIdentities{};  // The caller's frozen entries
+        std::array<size_t, 14> baseIdentities{};  // The caller's frozen entries
         InlineVisibility visibility;  // The declarations an inlined body sees
     };
     //! Identity of every layered table importPackage merges onto
-    std::array<const void*, 14> importBases() const {
+    std::array<size_t, 14> importBases() const {
         return {m_scope.identity(),          m_types.identity(),
                 m_ambiguousTypes.identity(), m_ambiguousObjects.identity(),
                 m_ambiguousLiterals.identity(),
