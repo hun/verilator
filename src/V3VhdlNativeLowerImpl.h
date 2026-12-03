@@ -178,9 +178,12 @@ public:
         layerp->erased = std::move(m_erased);
         layerp->depth = (layerp->parentp ? layerp->parentp->depth : 0) + 1;
         if (layerp->depth > MAX_LAYERS) {
-            // Lookups walk the chain, so collapse it before it grows long
+            // Lookups walk the chain, so collapse it before it grows long. The collapsed
+            // chain stays owned here: an entry pointer taken before this snapshot must
+            // not dangle.
             auto flattenedp = std::make_shared<Layer>();
             flattenedp->entries = layerp->merge();
+            flattenedp->retiredp = std::move(layerp);
             layerp = std::move(flattenedp);
         }
         m_basep = layerp;
@@ -209,6 +212,8 @@ public:
 private:
     struct Layer final {
         std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
+        //! The chain this layer collapsed, kept alive so pointers into it stay valid
+        std::shared_ptr<const Layer> retiredp;
         Map entries;  // Entries written since the parent
         std::set<Key> erased;  // Keys this layer hides from the parent
         int depth = 1;  // Layers to the root of the chain
@@ -284,6 +289,7 @@ public:
         if (layerp->depth > MAX_LAYERS) {
             auto flattenedp = std::make_shared<Layer>();
             flattenedp->entries = layerp->merge();
+            flattenedp->retiredp = std::move(layerp);
             layerp = std::move(flattenedp);
         }
         m_basep = layerp;
@@ -305,6 +311,8 @@ public:
 private:
     struct Layer final {
         std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
+        //! The chain this layer collapsed, kept alive so pointers into it stay valid
+        std::shared_ptr<const Layer> retiredp;
         Set entries;  // Entries written since the parent
         std::set<Key> erased;  // Keys this layer hides from the parent
         int depth = 1;  // Layers to the root of the chain
