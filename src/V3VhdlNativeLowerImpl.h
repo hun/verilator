@@ -23,12 +23,12 @@
 #include "V3VhdlNativeLower.h"
 #include "V3VhdlNativeTypes.h"
 
+#include <array>
 #include <cstdio>
 #include <deque>
 #include <fstream>
 #include <functional>
 #include <map>
-#include <array>
 #include <memory>
 #include <optional>
 #include <set>
@@ -365,6 +365,41 @@ class Lowering final {
         LayeredMap<std::map<std::string, const ComponentDecl*>> components;
         LayeredSet<std::set<std::string>> stdUses;  // Standard packages the clause names
     };
+    //! The declarations an inlined package body sees, frozen after importing its scope
+    struct InlineVisibility final {
+        LayeredMap<std::map<std::string, VarInfo>> scope;
+        LayeredMap<std::map<std::string, VType>> types;
+        LayeredSet<std::set<std::string>> ambiguousTypes;
+        LayeredSet<std::set<std::string>> ambiguousObjects;
+        LayeredSet<std::set<std::string>> ambiguousLiterals;
+        LayeredSet<std::set<std::string>> useImported;
+        LayeredMap<std::map<std::string, std::string>> objectFrom;
+        LayeredMap<std::map<std::string, int64_t>> consts;
+        LayeredMap<std::map<std::string, AstConst*>> constValues;
+        LayeredMap<std::map<std::string, VType>> constTypes;
+        LayeredMap<std::map<std::string, AstConst*>> enumConsts;
+        LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> subprograms;
+        LayeredMap<std::map<std::string, const ComponentDecl*>> components;
+        LayeredSet<std::set<std::string>> stdUses;
+    };
+    //! A frozen visibility, valid only for the exports and the caller scope it came from
+    struct InlineVisibilityEntry final {
+        const PackageTable::Impl* packagesp = nullptr;  // The package table it came from
+        size_t serial = 0;  // Exports serial of that table when it was frozen
+        std::array<const void*, 14> baseIdentities{};  // The caller's frozen entries
+        InlineVisibility visibility;  // The declarations an inlined body sees
+    };
+    //! Identity of every layered table importPackage merges onto
+    std::array<const void*, 14> importBases() const {
+        return {m_scope.identity(),          m_types.identity(),
+                m_ambiguousTypes.identity(), m_ambiguousObjects.identity(),
+                m_ambiguousLiterals.identity(),
+                m_useImported.identity(),    m_objectFrom.identity(),
+                m_consts.identity(),         m_constValues.identity(),
+                m_constTypes.identity(),     m_enumConsts.identity(),
+                m_subprograms.identity(),    m_components.identity(),
+                m_stdUses.identity()};
+    }
     //! One name bound during subprogram inlining: an expression value, or an lvalue
     struct InlineBinding final {
         AstNodeExpr* exprp = nullptr;  // Bound expression; cloned at each use
@@ -479,6 +514,9 @@ class Lowering final {
     // Package constants whose initialization is deferred
     std::vector<DeferredConst> m_deferredConsts;
     std::string m_unitName;  // Unit being emitted, which owns its deferred constants
+    //! Counts the packages emitted into the table, so a frozen inline visibility of one
+    //! knows whether the package exports changed after it was taken
+    size_t m_packageSerial = 0;
     int m_blockDepth = 0;  // Block statements around the construct being emitted
     std::string m_entityName;  // Folded name of the entity whose architecture is emitted
     //! A pure function call the elaboration-time folders are evaluating: its formals
@@ -599,6 +637,8 @@ class Lowering final {
     LayeredMap<std::map<std::string, std::string>> m_objectFrom;
     // Names more than one `use` clause made visible; a reference to one is an error
     LayeredSet<std::set<std::string>> m_ambiguousObjects;
+    //! Frozen inline visibilities by package name; see importInlineScope
+    std::map<std::string, InlineVisibilityEntry> m_inlineVisibilities;
     LayeredSet<std::set<std::string>> m_ambiguousTypes;  // Type names from two packages
     LayeredSet<std::set<std::string>> m_ambiguousLiterals;  // Literals from two types
     bool m_stdLogicSigned = false;  // `use ieee.std_logic_signed.all` is in effect

@@ -26,6 +26,7 @@
 #include "V3VhdlNativeLowerImpl.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -368,9 +369,38 @@ bool Lowering::rejectAmbiguous(FileLine* flp, const std::string& folded,
 
 //! Everything a package's body sees when it is inlined: the interface, the packages its
 //! `use` clauses named, and the subprograms only its body declares. A declaration of the
-//! body hides an imported homograph the caller had in scope (IEEE 1076-2008 12.4)
+//! body hides an imported homograph the caller had in scope (IEEE 1076-2008 12.4).
+//! Importing the same package for every call of one of its bodies repeats the merge; the
+//! result depends only on the package's exports and the caller's scope, so a frozen
+//! visibility is reused while both are unchanged.
 void Lowering::importInlineScope(const std::string& name) {
     m_actualTypes.clear();
+    const std::array<const void*, 14> callerBases = importBases();
+    const std::string cacheKey = m_unitName + "\n" + name;
+    if (m_packagesp) {
+        const auto cachedIt = m_inlineVisibilities.find(cacheKey);
+        if (cachedIt != m_inlineVisibilities.end()) {
+            const InlineVisibilityEntry& entry = cachedIt->second;
+            if (entry.packagesp == m_packagesp && entry.serial == m_packageSerial
+                && entry.baseIdentities == importBases()) {
+                m_scope = entry.visibility.scope;
+                m_types = entry.visibility.types;
+                m_ambiguousTypes = entry.visibility.ambiguousTypes;
+                m_ambiguousObjects = entry.visibility.ambiguousObjects;
+                m_ambiguousLiterals = entry.visibility.ambiguousLiterals;
+                m_useImported = entry.visibility.useImported;
+                m_objectFrom = entry.visibility.objectFrom;
+                m_consts = entry.visibility.consts;
+                m_constValues = entry.visibility.constValues;
+                m_constTypes = entry.visibility.constTypes;
+                m_enumConsts = entry.visibility.enumConsts;
+                m_subprograms = entry.visibility.subprograms;
+                m_components = entry.visibility.components;
+                m_stdUses = entry.visibility.stdUses;
+                return;
+            }
+        }
+    }
     importPackage(name);
     if (!m_packagesp) return;
     const auto pkgIt = m_packagesp->packages.find(name);
@@ -391,6 +421,24 @@ void Lowering::importInlineScope(const std::string& name) {
     };
     for (const SubprogramDecl* const subp : pkgIt->second.subprograms) declareOwn(subp);
     for (const SubprogramDecl* const subp : pkgIt->second.bodySubprograms) declareOwn(subp);
+    InlineVisibilityEntry entry;
+    entry.packagesp = m_packagesp;
+    entry.serial = m_packageSerial;
+    // The frozen visibility replaces the caller's scope, so it holds only for a caller
+    // whose scope is the one this import started from
+    entry.baseIdentities = callerBases;
+    entry.visibility.scope = m_scope.snapshot();
+    entry.visibility.types = m_types.snapshot();
+    entry.visibility.ambiguousTypes = m_ambiguousTypes.snapshot();
+    entry.visibility.ambiguousLiterals = m_ambiguousLiterals.snapshot();
+    entry.visibility.consts = m_consts.snapshot();
+    entry.visibility.constValues = m_constValues.snapshot();
+    entry.visibility.constTypes = m_constTypes.snapshot();
+    entry.visibility.enumConsts = m_enumConsts.snapshot();
+    entry.visibility.subprograms = m_subprograms.snapshot();
+    entry.visibility.components = m_components.snapshot();
+    entry.visibility.stdUses = m_stdUses.snapshot();
+    m_inlineVisibilities[cacheKey] = std::move(entry);
 }
 
 //! Add what one more emission of a package publishes to its existing entry
@@ -684,6 +732,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     completeDeferredConsts();
 
     PackageInfo info = publishedInfo(pkg);
+    ++m_packageSerial;  // The package exports in the table change from here
 
     const auto existing = table.packages.find(pubName);
     if (existing == table.packages.end()) {
