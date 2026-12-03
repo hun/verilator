@@ -1677,7 +1677,16 @@ class Lowering final {
     void emitProcessDecls(const Process& process, std::set<std::string>& varNames);
     AstNodeStmt* lowerFor(const Stmt& stmt);
     AstNodeStmt* lowerForRuntime(const Stmt& stmt);
-    void appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp);
+    //! Append the format text of one part of a report message; false when the part has
+    //! no modelled text, with `failp` set to where the refusal points
+    bool appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
+                          FileLine*& failp);
+    //! Append the text of a message part fixed at elaboration; false when the part is
+    //! not a string, and reported when it is one the frontend cannot print
+    bool appendStaticReportText(const Expr& expr, std::string& fmt);
+    //! The text of a name fixed at elaboration: a string constant or generic, or a
+    //! character constant
+    bool staticReportNameText(const std::string& name, std::string& text) const;
     AstDisplay* reportDisplay(FileLine* flp, VDisplayType type, const Expr* messagep,
                               const char* fallback);
     //! The display type a report or an assert of this severity prints with

@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_char_image_report_unsup.vhdl:23:22: Unsupported: VHDL attribute 'image' of this type in a report message.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

@@ -2170,28 +2170,169 @@ AstNodeExpr* Lowering::lowerEnumImage(const Expr& expr, const VType& type) {
     return resultp;
 }
 
-//! Appends the text of a report message built from literals, `&` and an 'image to the
-//! format string, with each value as an argument; any other part prints as `?`
-void Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp) {
+//! Append characters to a format string, doubling a '%' so it prints literally
+static void appendFormatText(std::string& fmt, const std::string& text) {
+    for (const char c : text) {
+        if (c == '%') {
+            fmt += "%%";
+        } else {
+            fmt += c;
+        }
+    }
+}
+
+//! The text of a name whose characters are fixed at elaboration: a string constant or
+//! generic, or a character constant
+bool Lowering::staticReportNameText(const std::string& name, std::string& text) const {
+    // A variable or signal hides a constant of the same name
+    if (m_scope.count(name)) return false;
+    const auto textIt = m_stringConsts.find(name);
+    if (textIt != m_stringConsts.end()) {
+        text = textIt->second;
+        return true;
+    }
+    const auto typeIt = m_constTypes.find(name);
+    const auto valueIt = m_constValues.find(name);
+    if (typeIt == m_constTypes.end() || valueIt == m_constValues.end()
+        || typeIt->second.typeName != "character" || typeIt->second.width != 8) {
+        return false;
+    }
+    text = stringTextOfConst(valueIt->second);
+    return text.size() == 1;
+}
+
+//! Append the text of a message part fixed at elaboration; false when the part is not a
+//! string or is not fixed then, so the caller can refuse it
+bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
     switch (expr.kind) {
     case Expr::STRING_LIT: {
         std::string text = expr.spelling;
         if (text.size() >= 2 && text.front() == '"' && text.back() == '"') {
             text = text.substr(1, text.size() - 2);
         }
-        for (const char c : text) fmt += c == '%' ? "%%" : std::string(1, c);
-        return;
+        appendFormatText(fmt, text);
+        return true;
     }
-    case Expr::BITS_LIT: fmt += expr.bits; return;
-    case Expr::CHAR_LIT:
-        fmt += expr.charValue == '%' ? "%%" : std::string(1, expr.charValue);
-        return;
-    case Expr::PAREN: appendReportText(*expr.a, fmt, argsp); return;
+    case Expr::BITS_LIT: appendFormatText(fmt, expr.bits); return true;
+    case Expr::CHAR_LIT: appendFormatText(fmt, std::string(1, expr.charValue)); return true;
+    case Expr::PAREN: return expr.a && appendStaticReportText(*expr.a, fmt);
     case Expr::BINARY:
-        if (expr.text == "&") {
-            appendReportText(*expr.a, fmt, argsp);
-            appendReportText(*expr.b, fmt, argsp);
-            return;
+        if (expr.text == "&" && expr.a && expr.b) {
+            return appendStaticReportText(*expr.a, fmt) && appendStaticReportText(*expr.b, fmt);
+        }
+        break;
+    case Expr::NAME: {
+        std::string text;
+        if (!staticReportNameText(expr.text, text)) return false;
+        appendFormatText(fmt, text);
+        return true;
+    }
+    case Expr::SLICE: {
+        if (!expr.a || expr.a->kind != Expr::NAME || !expr.b || !expr.c) return false;
+        std::string baseText;
+        if (!staticReportNameText(expr.a->text, baseText)) return false;
+        VType baseType;
+        if (!typeOfDesignator(*expr.a, baseType) || baseType.kind != VType::ARRAY) return false;
+        int64_t left = 0;
+        int64_t right = 0;
+        if (!staticInt(expr.b, left) || !staticInt(expr.c, right)) return false;
+        // The slice's characters come from the base's indices, which an ascending or
+        // descending range maps onto the text in opposite directions
+        const bool down = expr.text == "downto";
+        std::string text;
+        for (int64_t index = left; down ? index >= right : index <= right;
+             index += down ? -1 : 1) {
+            const int64_t position
+                = baseType.ascending ? index - baseType.left : baseType.left - index;
+            if (position < 0 || position >= static_cast<int64_t>(baseText.size())) return false;
+            text += baseText[static_cast<size_t>(position)];
+        }
+        appendFormatText(fmt, text);
+        return true;
+    }
+    case Expr::ATTR: {
+        if (expr.text != "image" || expr.args.size() != 1 || !expr.a
+            || expr.a->kind != Expr::NAME) {
+            break;
+        }
+        TypeSpec spec;
+        spec.flp = expr.flp;
+        spec.mark = expr.a->text;
+        VType type;
+        if (!formalType(spec, type)) break;
+        // The value as written: the decimal of an integer, the literal of an enumeration
+        // value (IEEE 1076-2008 16.2.2). A folded name still names what it would when
+        // lowered, so an ambiguous one is reported here too
+        if (expr.args[0]->kind == Expr::NAME
+            && rejectAmbiguous(expr.args[0]->flp, expr.args[0]->text,
+                               expr.args[0]->spelling)) {
+            appendFormatText(fmt, "0");
+            return true;
+        }
+        int64_t value = 0;
+        if (!evalInt(*expr.args[0], value)) break;
+        if (type.kind == VType::INT) {
+            appendFormatText(fmt, std::to_string(value));
+            return true;
+        }
+        if (type.kind == VType::ENUM && value >= 0
+            && static_cast<size_t>(value) < type.literals.size()) {
+            appendFormatText(fmt, type.literals[static_cast<size_t>(value)]);
+            return true;
+        }
+        break;
+    }
+    case Expr::CALL:
+    case Expr::INDEX: {
+        // A function of constant actuals folds to its characters, as a constant
+        // initialized from it does
+        VType type;
+        if (!actualType(expr, type) || type.elemWidth != 8 || readsObject(expr)) return false;
+        AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
+        if (!valuep) {
+            discardPendingStmts();
+            return false;
+        }
+        AstConst* const constp = foldStatic(valuep);
+        if (constp != valuep) valuep->deleteTree();
+        if (!constp) {
+            discardPendingStmts();
+            return false;
+        }
+        const bool characters = constp->width() > 0 && constp->width() % 8 == 0;
+        const std::string text = stringTextOfConst(constp);
+        constp->deleteTree();
+        if (!characters) return false;
+        appendFormatText(fmt, text);
+        return true;
+    }
+    default: break;
+    }
+    return false;
+}
+
+//! Append the format text of one part of a report message; false when the part has no
+//! modelled text, with `failp` set to where the refusal points
+bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
+                                FileLine*& failp) {
+    // A part whose characters are fixed at elaboration, such as a string constant,
+    // prints that text. A whole part is tried before its operands, so nothing appends
+    // twice when only some of it is fixed.
+    {
+        std::string staticFmt;
+        if (appendStaticReportText(expr, staticFmt)) {
+            fmt += staticFmt;
+            return true;
+        }
+    }
+    switch (expr.kind) {
+    case Expr::PAREN:
+        if (expr.a) return appendReportText(*expr.a, fmt, argsp, failp);
+        break;
+    case Expr::BINARY:
+        if (expr.text == "&" && expr.a && expr.b) {
+            return appendReportText(*expr.a, fmt, argsp, failp)
+                   && appendReportText(*expr.b, fmt, argsp, failp);
         }
         break;
     case Expr::ATTR: {
@@ -2205,28 +2346,26 @@ void Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         VType type;
         if (!formalType(spec, type)) break;
         // The value as written: the decimal of an integer, the literal of a Boolean,
-        // enumeration or logic value, IEEE 1076-2008 16.2.2
+        // enumeration, logic or character value, IEEE 1076-2008 16.2.2
         if (type.kind == VType::INT) {
-            // Any integer type or subtype images as its decimal
             VType intT = intType(expr.flp);
             AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
-            if (valuep) {
-                fmt += "%0d";
-                argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
-            }
-            return;
+            if (!valuep) break;
+            fmt += "%0d";
+            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
+            return true;
         }
         if (type.kind == VType::ENUM) {
-            if (AstNodeExpr* const textp = lowerEnumImage(expr, type)) {
-                fmt += "%s";
-                argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
-            }
-            return;
+            AstNodeExpr* const textp = lowerEnumImage(expr, type);
+            if (!textp) break;
+            fmt += "%s";
+            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
+            return true;
         }
         // A one-bit logic value images as its literal in apostrophes, a Boolean as its name
         if ((type.kind == VType::LOGIC || type.kind == VType::BIT) && type.width == 1) {
             AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
-            if (!valuep) return;
+            if (!valuep) break;
             const bool boolean = type.typeName == "boolean";
             const auto textOf = [&](const char* text) -> AstNodeExpr* {
                 AstNodeExpr* const stringp
@@ -2246,24 +2385,52 @@ void Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             imagep->dtypep(truep->dtypep());
             fmt += "%s";
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, imagep);
-            return;
+            return true;
+        }
+        // A character images as its own single character (IEEE 1076-2008 16.2.2)
+        if (type.typeName == "character" && type.width == 8) {
+            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
+            if (!valuep) break;
+            fmt += "%s";
+            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
+            return true;
         }
         // Refuse rather than print a placeholder, e.g. a character's 256 possible texts
         unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
-        return;
+        return true;
     }
+        break;
     default: break;
     }
-    fmt += '?';
+    if (!failp) failp = expr.flp;
+    return false;
+}
+
+//! Whether a message is built from `&` parts, rather than being one value
+static bool isReportConcat(const Expr& expr) {
+    const Expr* partsp = &expr;
+    while (partsp->kind == Expr::PAREN && partsp->a) partsp = partsp->a.get();
+    return partsp->kind == Expr::BINARY && partsp->text == "&";
 }
 
 AstDisplay* Lowering::reportDisplay(FileLine* flp, VDisplayType type, const Expr* messagep,
                                     const char* fallback) {
+    // A report or assertion with no message prints the default text
     if (!messagep) return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
     std::string fmt;
     AstNodeExpr* argsp = nullptr;
-    appendReportText(*messagep, fmt, argsp);
-    return new AstDisplay{flp, type, fmt, nullptr, argsp, 'd'};
+    FileLine* failp = nullptr;
+    if (appendReportText(*messagep, fmt, argsp, failp)) {
+        return new AstDisplay{flp, type, fmt, nullptr, argsp, 'd'};
+    }
+    if (argsp) argsp->deleteTree();
+    // A message built from parts must print each part's text; one the frontend cannot is
+    // refused rather than printed shortened. A whole message that is one run-time value
+    // falls back to the default text, and the statement still executes (IEEE 1076-2008 10.4)
+    if (isReportConcat(*messagep)) {
+        unsupportedError(failp ? failp : flp, "run-time text in a report message");
+    }
+    return new AstDisplay{flp, type, fallback, nullptr, nullptr, 'd'};
 }
 
 VDisplayType Lowering::severityDisplayType(Stmt::Severity severity) {

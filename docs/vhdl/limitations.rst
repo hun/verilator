@@ -186,17 +186,22 @@ Assertions and reports
 ~~~~~~~~~~~~~~~~~~~~~~
 
 ``assert`` and ``report`` syntax is accepted. Static assertions may be
-evaluated during elaboration. A report always lowers to a display: a literal
-message is printed, while a non-literal one falls back to the text ``report``
-(an assertion falls back to ``Assertion violation.``) without dropping the
-statement. The severity picks the printed prefix: a note is ``-Info``, a
-warning ``%Warning`` and an error ``%Error``, each with the time, file and
-line, as for a SystemVerilog ``$info``, ``$warning`` and ``$error``. An error
-does not stop the run, as a VHDL implementation continues after it. A report
-or failing assertion of ``severity failure`` stops the run there like
-``$fatal``, so the simulation exits with a non-zero status.
-``std.env.finish`` and ``std.env.stop`` both end the run with status zero;
-a status argument is ignored.
+evaluated during elaboration. A report always lowers to a display. A message
+built from ``&`` prints each part's text: literals, ``'image`` of an integer
+or an enumeration value, and any part whose characters are fixed at
+elaboration, such as a string constant or generic, a character constant, a
+slice of a string constant and a call of a function of constants returning a
+string. A part whose text is only known at run time, such as a string variable
+or signal, is refused with an ``Unsupported`` diagnostic. A message that is
+one run-time value falls back to the text ``report`` (an assertion falls back
+to ``Assertion violation.``) without dropping the statement. The severity
+picks the printed prefix: a note is ``-Info``, a warning ``%Warning`` and an
+error ``%Error``, each with the time, file and line, as for a SystemVerilog
+``$info``, ``$warning`` and ``$error``. An error does not stop the run, as a
+VHDL implementation continues after it. A report or failing assertion of
+``severity failure`` stops the run there like ``$fatal``, so the simulation
+exits with a non-zero status. ``std.env.finish`` and ``std.env.stop`` both end
+the run with status zero; a status argument is ignored.
 
 Timing
 ~~~~~~

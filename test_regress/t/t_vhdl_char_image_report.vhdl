@@ -1,17 +1,15 @@
--- DESCRIPTION: Verilator: a character 'image in a report message is unsupported
+-- DESCRIPTION: Verilator: VHDL character'image in a report prints the character
 --
 -- This program is free software; you can redistribute it and/or modify it
--- under the terms of either the GNU Lesser General Public License Version 3,
+-- under the terms of either the GNU Lesser General Public License Version 3
 -- or the Perl Artistic License Version 2.0.
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- The text of a character value is its code's character, or the control character's
--- name (IEEE 1076-2008 16.2.2, 16.3); the model has neither, so it is refused
--- rather than printed as a placeholder.
+-- A character has one text per value, so its 'image in a report prints that
+-- character (IEEE 1076-2008 16.2.2). GHDL prints the same text.
 
 entity t is
-  port (o : out bit);
 end entity t;
 
 architecture rtl of t is
@@ -21,7 +19,8 @@ begin
   begin
     c := 'a';
     report "char=" & character'image(c);
-    o <= '1';
+    c := 'Z';
+    report "upper=" & character'image(c);
     wait;
   end process;
 end architecture rtl;

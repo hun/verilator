@@ -1,0 +1,7 @@
+[0] -Info: t_vhdl_report_string_const.vhdl:33: t_vhdl_report_string_const: one abc 5 abcd 9
+[0] -Info: t_vhdl_report_string_const.vhdl:34: t_vhdl_report_string_const: two gen
+[0] -Info: t_vhdl_report_string_const.vhdl:35: t_vhdl_report_string_const: three loc
+[0] -Info: t_vhdl_report_string_const.vhdl:36: t_vhdl_report_string_const: four bc
+[0] -Info: t_vhdl_report_string_const.vhdl:37: t_vhdl_report_string_const: five 7
+[0] -Info: t_vhdl_report_string_const.vhdl:38: t_vhdl_report_string_const: six x
+[0] -Info: t_vhdl_report_string_const.vhdl:39: t_vhdl_report_string_const: seven 42
