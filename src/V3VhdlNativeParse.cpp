@@ -557,6 +557,7 @@ class Parser final {
     std::vector<StmtP> parseLoopBody(const std::string& label);
     StmtP parseSequentialReportAssertReturn(FileLine* flp);
     StmtP parseSequentialAssignOrCall(FileLine* flp);
+    StmtP parseSequentialSelectedAssign(FileLine* flp);
     ExprP parseWaveformValue();
     bool parseConditionalTail(Stmt& stmt, bool allowUnaffected);
     StmtP parseIf(FileLine* flp);
@@ -3380,7 +3381,45 @@ StmtP Parser::parseSequentialStatement() {
     if (isId("report") || isId("assert") || isId("return") || isId("null")) {
         return parseSequentialReportAssertReturn(flp);
     }
+    if (isId("with")) return parseSequentialSelectedAssign(flp);
     return parseSequentialAssignOrCall(flp);
+}
+
+//! A sequential selected assignment is a case over the selector with one assignment per
+//! arm (IEEE 1076-2008 10.5.4 for a signal, 10.6.3 for a variable)
+StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
+    advance();  // `with`
+    auto stmt = std::make_unique<Stmt>(Stmt::CASE);
+    stmt->flp = flp;
+    stmt->selector = parseExpr();
+    if (!stmt->selector) return nullptr;
+    if (!expectId("select")) return nullptr;
+    // The target and the assignment symbol are the same for every arm
+    ExprP target = parseDesignator();
+    if (!target) return nullptr;
+    const bool variable = acceptSym(":=");
+    if (!variable && !acceptSym("<=")) {
+        error("expected ':=' or '<=' in a selected assignment");
+        return nullptr;
+    }
+    while (true) {
+        // A signal arm may hold its current value rather than assign one
+        ExprP value = (!variable && isId("unaffected")) ? parseWaveformValue() : parseExpr();
+        if (!value) return nullptr;
+        if (!expectId("when")) return nullptr;
+        std::vector<ExprP> choices;
+        if (!parseChoices(choices)) return nullptr;
+        auto assign = std::make_unique<Stmt>(variable ? Stmt::VAR_ASSIGN : Stmt::ASSIGN);
+        assign->flp = value->flp;
+        assign->target = cloneExpr(*target);
+        assign->value = std::move(value);
+        std::vector<StmtP> body;
+        body.push_back(std::move(assign));
+        stmt->caseItems.emplace_back(std::move(choices), std::move(body));
+        if (!acceptSym(",")) break;
+    }
+    expectSym(";");
+    return stmt;
 }
 
 StmtP Parser::parseSequentialLoopOrJump(FileLine* flp, const std::string& label) {

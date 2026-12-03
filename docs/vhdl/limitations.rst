@@ -90,7 +90,9 @@ are refused, as are two configurations that select different architectures for o
 
 The choices of a ``case`` statement or a selected assignment on an integer may be ranges or subtype
 names of any width, in a process, a function or a procedure: a range of up to 65536 values is expanded
-to one case item per value, and a wider one lowers the statement to comparisons.
+to one case item per value, and a wider one lowers the statement to comparisons. A
+sequential selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case
+statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.3).
 
 Library clauses, ``work`` as the default library, case-insensitive name lookup,
 source locations in diagnostics, and ``.vhd``/``.vhdl`` extension detection are
