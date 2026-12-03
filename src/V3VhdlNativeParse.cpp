@@ -3386,7 +3386,7 @@ StmtP Parser::parseSequentialStatement() {
 }
 
 //! A sequential selected assignment is a case over the selector with one assignment per
-//! arm (IEEE 1076-2008 10.5.4 for a signal, 10.6.3 for a variable)
+//! arm (IEEE 1076-2008 10.5.4 for a signal, 10.6.4 for a variable)
 StmtP Parser::parseSequentialSelectedAssign(FileLine* flp) {
     advance();  // `with`
     auto stmt = std::make_unique<Stmt>(Stmt::CASE);

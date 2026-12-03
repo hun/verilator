@@ -2371,7 +2371,7 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
         if (argsp.size() == 2) {
             // `to_stdlogicvector(arg, size)`: an integer to a vector of that length
             int64_t size = 0;
-            if (!staticIntFold(argsp[1], size) || size <= 0 || size > MAX_FOLD_WIDTH) {
+            if (!staticIntFold(argsp[1], size) || size <= 0 || size > MAX_TYPE_WIDTH) {
                 unsupportedError(flp, "non-static or invalid width of '" + fn + "'");
                 return nullptr;
             }

@@ -10,7 +10,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 
 -- A sequential selected assignment is a case statement with one assignment per arm
--- (IEEE 1076-2008 10.5.4 for a signal, 10.6.3 for a variable). Every expected value
+-- (IEEE 1076-2008 10.5.4 for a signal, 10.6.4 for a variable). Every expected value
 -- below was checked against GHDL --std=08.
 entity t is
 end entity t;
