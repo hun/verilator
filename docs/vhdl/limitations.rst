@@ -313,4 +313,11 @@ Known limitations
 - Process lowering snapshots the scope on entry; the signal map is
   copy-on-write, while the other declaration tables are copied. There is no
   scale regression test for process-heavy designs.
+- A design with thousands of combinational processes verilates slowly. Each
+  process also gets a time-zero initial block (IEEE 1076-2008 14.7.5.2), and
+  ``V3Delayed`` is quadratic in initial blocks that hold nonblocking
+  assignments: 8000 ``process(all)`` bodies take about 17 s, 8 s of it in
+  ``V3Delayed``. The same cost appears in SystemVerilog written as one
+  ``always @(x) s <= ...`` plus one ``initial s <= ...`` per signal, so it is
+  a middle-end issue.
 - Large memories and some whole-core elaborations can exhaust memory.
