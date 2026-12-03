@@ -77,8 +77,8 @@ or up out of this unit are refused.
 
 An entity may instantiate itself, or two entities may instantiate each other, under a generate
 condition that stops the recursion. Each distinct set of generics is one specialized module, and
-a recursion that does not stop within 32 specializations is refused. A cycle with no entity
-outside it needs ``--top-module``, as it has no unique top.
+a chain of instances that keeps specializing the same entity 32 levels deep is refused. A cycle
+with no entity outside it needs ``--top-module``, as it has no unique top.
 
 A configuration specification in an architecture, ``for all|others|labels : comp use entity
 work.comp(arch);``, selects the architecture of a component instance. A configuration declaration

@@ -241,7 +241,10 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
             if (!spec.memberConstraints.empty()) {
                 VType marked;
                 if (!resolveType(spec, marked)) return nullptr;
-                return lowerExpr(*expr.a, &marked);
+                AstNodeExpr* const valuep = lowerExpr(*expr.a, &marked);
+                // typeOfLowered sees only the packed dtype, so keep the record type
+                if (valuep) m_exprTypes[&expr] = LoweredType{valuep, marked};
+                return valuep;
             }
         }
         valuep = lowerExpr(*expr.a, &declared->second);
@@ -1153,6 +1156,29 @@ void Lowering::reSignBitStringLiteral(FileLine* flp, const Expr& side, AstNodeEx
     opType = fixedType;
 }
 
+//! Whether two values of one record type have every array element at the same length, so
+//! their packed forms have the same layout. Record equality is elementwise and arrays of
+//! different lengths are unequal (IEEE 1076-2008 9.2.3), while a packed comparison of
+//! different widths would zero-extend the shorter value and call them equal.
+static bool recordLengthsMatch(const VType& lt, const VType& rt) {
+    if (lt.kind == VType::RECORD || rt.kind == VType::RECORD) {
+        if (lt.kind != rt.kind || lt.fields.size() != rt.fields.size()) return false;
+        for (size_t i = 0; i < lt.fields.size(); ++i) {
+            if (!lt.fields[i].type || !rt.fields[i].type) return false;
+            if (!recordLengthsMatch(*lt.fields[i].type, *rt.fields[i].type)) return false;
+        }
+        return true;
+    }
+    if (lt.isVector() && rt.isVector()) {
+        if (lt.length() != rt.length()) return false;
+        // An array of arrays compares its elements, which may themselves be arrays
+        if (lt.kind == VType::ARRAY && rt.kind == VType::ARRAY && lt.elemp && rt.elemp) {
+            return recordLengthsMatch(*lt.elemp, *rt.elemp);
+        }
+    }
+    return true;
+}
+
 AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
                                      BinaryOperands& ops, AstNodeDType* bitDtp) {
     AstNodeExpr*& lp = ops.lp;
@@ -1234,6 +1260,18 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
         }
         cmpp->dtypep(bitDtp);
         return cmpp;
+    }
+    // VHDL record equality is elementwise, so two records whose unconstrained array
+    // elements have different lengths are unequal whatever their packed values
+    // (IEEE 1076-2008 9.2.3)
+    if ((cmpOp == "=" || cmpOp == "/=") && lt.kind == VType::RECORD && rt.kind == VType::RECORD
+        && !recordLengthsMatch(lt, rt)) {
+        lp->deleteTree();
+        rp->deleteTree();
+        AstConst* const resultp
+            = new AstConst{flp, V3Number{flp, 1, static_cast<uint32_t>(cmpOp == "/=")}};
+        resultp->dtypep(bitDtp);
+        return resultp;
     }
     // VHDL array equality: different lengths are unequal, equal lengths compare
     // element by element. A packed bitwise identity comparison is the same test.
