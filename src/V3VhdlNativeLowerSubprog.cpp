@@ -1346,6 +1346,15 @@ bool Lowering::formalsAccept(const Expr& call, const SubprogramDecl& sub) const 
         }
         VType aType;
         VType fType;
+        // A character literal is an overloaded enumeration literal whose type comes from
+        // its context (IEEE 1076-2008 9.3.2, 5.2.2.1), so only a formal that can take one
+        // accepts this actual
+        if (actualp->kind == Expr::CHAR_LIT) {
+            if (!formalType(formalp->type, fType) || charLiteralFits(fType, actualp->charValue)) {
+                continue;
+            }
+            return false;
+        }
         if (actualType(*actualp, aType) && formalType(formalp->type, fType)) {
             if (!typesMatch(fType, aType)) {
                 // A universal integer literal takes any integer subtype
