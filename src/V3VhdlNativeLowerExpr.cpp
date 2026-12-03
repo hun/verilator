@@ -2390,7 +2390,9 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn
     AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
     if (!valuep) return nullptr;
     int64_t width = 0;
-    if (!staticIntFold(argsp[1], width) || width <= 0 || width > MAX_FOLD_WIDTH) {
+    // A static result width is static whatever its size; MAX_TYPE_WIDTH is the largest
+    // vector the model holds
+    if (!staticIntFold(argsp[1], width) || width <= 0 || width > MAX_TYPE_WIDTH) {
         unsupportedError(flp, "non-static width in '" + fn + "'");
         valuep->deleteTree();
         return nullptr;
@@ -2634,7 +2636,7 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
         if (name == "to_unsigned" || name == "to_signed") {
             int64_t width = 0;
             const bool staticWidth
-                = staticIntFold(expr.args[1], width) && width > 0 && width <= MAX_FOLD_WIDTH;
+                = staticIntFold(expr.args[1], width) && width > 0 && width <= MAX_TYPE_WIDTH;
             // A width only the consumer knows takes that width: to_unsigned pads with
             // zeros, and the elements beyond the run-time width are never selected
             if (!staticWidth && name == "to_unsigned" && contextp && contextp->isVector()

@@ -48,8 +48,6 @@ static constexpr int MAX_LOCAL_VALUE_NODES = 32;
 //! Largest tracked variable value, in expression nodes; a variable that reads itself in
 //! each assignment would otherwise double its tracked value per statement
 static constexpr std::size_t MAX_TRACKED_VALUE_NODES = 256;
-//! Maximum width of a vector expression folded by a conversion
-static constexpr int64_t MAX_FOLD_WIDTH = 4096;
 //! Maximum width of a constant folded into a memory image
 static constexpr int MAX_FOLD_CONST_WIDTH = 1 << 20;
 //! Maximum width of one array object, so a size the model cannot hold fails at its declaration
