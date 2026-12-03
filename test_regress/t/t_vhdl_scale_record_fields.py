@@ -18,7 +18,7 @@ test.top_filename = test.obj_dir + "/t_vhdl_scale_record_fields.vhd"
 # A field lookup that scans the record, or a type query that copies all its elements,
 # makes this quadratic.
 N_FIELDS = 32000
-MAX_COMPILE_SECS = 5  # Linear is under two seconds; a quadratic lookup is 20s
+MAX_COMPILE_SECS = 8  # --debug-check builds take about twice as long; a quadratic lookup is 20s
 
 
 def gen(filename, n):

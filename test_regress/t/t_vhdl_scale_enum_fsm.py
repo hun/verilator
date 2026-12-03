@@ -17,7 +17,7 @@ test.top_filename = test.obj_dir + "/t_vhdl_scale_enum_fsm.vhd"
 # An FSM with N states: every case arm names a literal of the N-literal enumeration.
 # A literal lookup that scans the literal list makes this quadratic.
 N_STATES = 12000
-MAX_COMPILE_SECS = 4  # Linear is about a second at 12000 states; quadratic is 17s
+MAX_COMPILE_SECS = 8  # --debug-check builds take about twice as long; quadratic is 17s
 
 
 def gen(filename, n):
