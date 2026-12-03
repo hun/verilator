@@ -673,8 +673,23 @@ ExprP Parser::parseShift() {
 }
 
 ExprP Parser::parseAdd() {
+    // A sign before the first term is not an operator on one factor; it applies to the
+    // whole term, so `-7 mod 2` is -1, like `-(7 mod 2)` (IEEE 1076-2008 9.1)
+    bool negateFirst = false;
+    FileLine* const signFlp = m_cur.flp;
+    if (isSym("+") || isSym("-")) {
+        negateFirst = isSym("-");
+        advance();
+    }
     ExprP lhsp = parseMul();
     if (!lhsp) return nullptr;
+    if (negateFirst) {
+        ExprP node = std::make_unique<Expr>(Expr::UNARY);
+        node->flp = signFlp;
+        node->text = "-";
+        node->a = std::move(lhsp);
+        lhsp = std::move(node);
+    }
     while (isSym("+") || isSym("-") || isSym("&")) {
         ExprP node = std::make_unique<Expr>(Expr::BINARY);
         node->flp = m_cur.flp;
@@ -722,8 +737,15 @@ ExprP Parser::parseExp() {
 }
 
 ExprP Parser::parseUnary() {
-    if (isSym("+") || isSym("-") || isSym("??") || isId("abs") || isId("not") || isId("and")
-        || isId("or") || isId("xor") || isId("nand") || isId("nor") || isId("xnor")) {
+    // A sign belongs to a whole term, so it is only legal at the start of a simple
+    // expression; one reached after an operator needs parentheses (IEEE 1076-2008 9.1)
+    if (isSym("+") || isSym("-")) {
+        error("a sign is only allowed before the first term of an expression; write it "
+              "in parentheses (IEEE 1076-2008 9.1)");
+        return nullptr;
+    }
+    if (isSym("??") || isId("abs") || isId("not") || isId("and") || isId("or") || isId("xor")
+        || isId("nand") || isId("nor") || isId("xnor")) {
         ExprP node = std::make_unique<Expr>(Expr::UNARY);
         node->flp = m_cur.flp;
         node->text = m_cur.text;

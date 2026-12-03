@@ -120,6 +120,9 @@ begin
     assert v = -1 report "negative rem" severity failure;
     v := abs gother;
     assert v = 9 report "negative abs" severity failure;
+    -- A leading sign applies to the whole first term (IEEE 1076-2008 9.1)
+    assert -7 mod 2 = -1 and -7 rem 2 = -1 report "sign and multiplying operator" severity failure;
+    assert -2 ** 2 = -4 and -2 ** 3 + 1 = -7 report "sign and exponent" severity failure;
     std.env.finish;
     wait;
   end process;
