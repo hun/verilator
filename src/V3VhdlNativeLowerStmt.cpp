@@ -2201,7 +2201,9 @@ void Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         // The value as written: the decimal of an integer, the literal of a Boolean,
         // enumeration or logic value, IEEE 1076-2008 16.2.2
         if (type.kind == VType::INT) {
-            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
+            // Any integer type or subtype images as its decimal
+            VType intT = intType(expr.flp);
+            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
             if (valuep) {
                 fmt += "%0d";
                 argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);

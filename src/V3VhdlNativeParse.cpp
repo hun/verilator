@@ -675,18 +675,18 @@ ExprP Parser::parseShift() {
 ExprP Parser::parseAdd() {
     // A sign before the first term is not an operator on one factor; it applies to the
     // whole term, so `-7 mod 2` is -1, like `-(7 mod 2)` (IEEE 1076-2008 9.1)
-    bool negateFirst = false;
+    std::string signText;
     FileLine* const signFlp = m_cur.flp;
     if (isSym("+") || isSym("-")) {
-        negateFirst = isSym("-");
+        signText = m_cur.text;
         advance();
     }
     ExprP lhsp = parseMul();
     if (!lhsp) return nullptr;
-    if (negateFirst) {
+    if (!signText.empty()) {
         ExprP node = std::make_unique<Expr>(Expr::UNARY);
         node->flp = signFlp;
-        node->text = "-";
+        node->text = signText;
         node->a = std::move(lhsp);
         lhsp = std::move(node);
     }
