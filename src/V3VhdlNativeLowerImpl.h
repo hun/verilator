@@ -146,13 +146,15 @@ public:
     static constexpr const_iterator end() { return nullptr; }
     size_t count(const Key& key) const { return find(key) ? 1 : 0; }
     //! A writable entry, seeded with the value the table shows so that a caller mutating
-    //! it through the reference builds on that value
+    //! it through the reference builds on that value; an erased key has none to seed from
     Value& operator[](const Key& key) {
-        m_erased.erase(key);
         const auto overlayIt = m_overlay.find(key);
         if (overlayIt != m_overlay.end()) return overlayIt->second;
         const_iterator const basep = find(key);
-        return basep ? m_overlay.emplace(key, basep->second).first->second : m_overlay[key];
+        Value& value
+            = basep ? m_overlay.emplace(key, basep->second).first->second : m_overlay[key];
+        m_erased.erase(key);
+        return value;
     }
     void erase(const Key& key) {
         m_overlay.erase(key);
