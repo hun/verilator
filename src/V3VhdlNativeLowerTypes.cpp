@@ -171,8 +171,10 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
             if (boundp->num().isFourState() || boundp->num().isDouble() || boundp->width() > 64) {
                 return false;
             }
-            value = boundp->num().isSigned() ? boundp->num().toSQuad()
-                                             : static_cast<int64_t>(boundp->num().toUQuad());
+            // The constant's data type carries its sign; a loop parameter's number does not
+            const bool isSigned = boundp->dtypep() && boundp->dtypep()->isSigned();
+            value = isSigned ? boundp->num().toSQuad()
+                             : static_cast<int64_t>(boundp->num().toUQuad());
             return true;
         }
     }
