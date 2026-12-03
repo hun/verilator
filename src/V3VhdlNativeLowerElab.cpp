@@ -201,13 +201,22 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
     const PackageInfo& info = pkgIt->second;
     // A single-declaration use makes only the declaration it names visible
     const auto wants = [&](const std::string& key) { return only.empty() || key == only; };
+    // The body imports its own specification, which is no use clause: those names are its
+    // own and it publishes them as the specification already did
+    const bool ownSpec = !m_unitName.empty() && name == m_unitName;
+    // A name a package fills from another package is not part of what it publishes, so
+    // it is recorded as use-imported (IEEE 1076-2008 12.4)
+    const auto noteImport = [&](const std::string& key, bool inserted) {
+        if (ownSpec || !inserted) return;
+        m_useImported.insert(key);
+    };
     for (const auto& alias : info.aliases) {
         if (!wants(alias.first)) continue;
         if (m_aliases.count(alias.first)) continue;
         m_aliases[alias.first] = alias.second;
+        noteImport(alias.first, true);
     }
 
-    const bool ownSpec = !m_unitName.empty() && name == m_unitName;
     for (const auto& type : info.types) {
         if (!wants(type.first)) continue;
         if (ownSpec) {
@@ -226,28 +235,41 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
         }
         m_types[type.first] = type.second;
         m_imported.insert(type.first);
+        noteImport(type.first, true);
     }
     for (const auto& constant : info.consts) {
         if (!wants(constant.first)) continue;
-        if (m_consts.count(constant.first) || m_constValues.count(constant.first)) continue;
+        if (m_consts.count(constant.first) || m_constValues.count(constant.first)) {
+            noteImport(constant.first, false);
+            continue;
+        }
         m_consts[constant.first] = constant.second;
         m_imported.insert(constant.first);
+        noteImport(constant.first, true);
     }
     for (const auto& signal : info.signals) {
         if (!wants(signal.first)) continue;
-        if (m_scope.count(signal.first)) continue;
+        if (m_scope.count(signal.first)) {
+            noteImport(signal.first, false);
+            continue;
+        }
         m_scope[signal.first] = VarInfo{signal.second.varp, signal.second.type};
         if (!isResolvedType(signal.second.type)) {
             m_designp->unresolvedSignals.insert(signal.second.varp);
         }
         m_imported.insert(signal.first);
+        noteImport(signal.first, true);
     }
     for (const auto& value : info.constValues) {
         if (!wants(value.first)) continue;
-        if (m_consts.count(value.first) || m_constValues.count(value.first)) continue;
+        if (m_consts.count(value.first) || m_constValues.count(value.first)) {
+            noteImport(value.first, false);
+            continue;
+        }
         m_ownedConsts.push_back(std::unique_ptr<AstConst>(value.second->cloneTree(false)));
         m_constValues[value.first] = m_ownedConsts.back().get();
         m_imported.insert(value.first);
+        noteImport(value.first, true);
     }
     for (const auto& type : info.constTypes) {
         if (!wants(type.first)) continue;
@@ -256,9 +278,13 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
     }
     for (const auto& realConst : info.realConsts) {
         if (!wants(realConst.first)) continue;
-        if (m_realConsts.count(realConst.first)) continue;
+        if (m_realConsts.count(realConst.first)) {
+            noteImport(realConst.first, false);
+            continue;
+        }
         m_realConsts[realConst.first] = realConst.second;
         m_imported.insert(realConst.first);
+        noteImport(realConst.first, true);
     }
     if (only.empty()) {
         m_ambiguousLiterals.insert(info.ambiguousLiterals.begin(), info.ambiguousLiterals.end());
@@ -278,9 +304,13 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
     }
     for (const auto& component : info.components) {
         if (!wants(component.first)) continue;
-        if (m_components.count(component.first)) continue;  // A local declaration wins
+        if (m_components.count(component.first)) {  // A local declaration wins
+            noteImport(component.first, false);
+            continue;
+        }
         m_components[component.first] = component.second;
         m_imported.insert(component.first);
+        noteImport(component.first, true);
     }
     for (const SubprogramDecl* const subp : info.subprograms) {
         if (!wants(subp->name)) continue;
@@ -304,6 +334,10 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
         if (!wants(aliasp->name)) continue;
         registerSubprogramAlias(*aliasp);
     }
+}
+
+void Lowering::declareName(const std::string& folded) {
+    m_useImported.erase(folded);
 }
 
 //! Everything a package's body sees when it is inlined: the interface, the packages its
@@ -448,6 +482,33 @@ PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
     info.realConsts = std::move(m_realConsts);
     info.owned = std::move(m_ownedConsts);
     info.signals = std::move(m_packageSignals);
+    // A package publishes only what it declares: a `use` clause of its context or
+    // declarative part makes names visible in the package alone, not in the units that
+    // use it (IEEE 1076-2008 12.4). A name the package declares itself, including one
+    // that completes a deferred constant, is not use-imported.
+    const auto dropImported = [&](auto& map) {
+        for (auto it = map.begin(); it != map.end();) {
+            if (m_useImported.count(it->first)) {
+                it = map.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    };
+    dropImported(info.aliases);
+    dropImported(info.types);
+    dropImported(info.consts);
+    dropImported(info.constValues);
+    dropImported(info.constTypes);
+    dropImported(info.enumConsts);
+    dropImported(info.realConsts);
+    for (auto it = info.ambiguousLiterals.begin(); it != info.ambiguousLiterals.end();) {
+        if (m_useImported.count(*it)) {
+            it = info.ambiguousLiterals.erase(it);
+        } else {
+            ++it;
+        }
+    }
     for (const ComponentDecl& component : pkg.components) {
         info.components[component.name] = &component;
     }
@@ -510,6 +571,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_preConsts.clear();
     m_ownedConsts.clear();
     m_imported.clear();
+    m_useImported.clear();
     m_ambiguousTypes.clear();
     m_arrayDtypes.clear();
     m_exprTypes.clear();
@@ -528,12 +590,20 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     // registrations overwrite, and `importPackage` never replaces a name it finds.
     for (const auto& use : pkg.uses) importPackage(use.pkg, use.decl);
     // A body is nested in its specification, so what the specification declares, and what
-    // its own `use` clauses made visible to it, is visible in the body too. The
-    // specification is always published first: lowerPackages runs a pass over the
-    // specifications before any body, and an instance emits its specification directly
-    // before its body.
-    if (pkg.isBody) importPackage(pubName);
-    // A generic package is emitted once per instance, with its generics already bound
+    // its `use` clauses made visible to it, is visible in the body too. The specification
+    // is always published first: lowerPackages runs a pass over the specifications before
+    // any body, and an instance emits its specification directly before its body.
+    if (pkg.isBody) {
+        importPackage(pubName);
+        // The specification's use clauses reach the body as well (IEEE 1076-2008 12.5),
+        // and the specification publishes no imported names for the body to pick up
+        const auto specIt = m_packagesp->packages.find(pubName);
+        if (specIt != m_packagesp->packages.end()) {
+            for (const auto& use : specIt->second.uses) {
+                importPackage(use.first, use.second);
+            }
+        }
+    }    // A generic package is emitted once per instance, with its generics already bound
     if (bindingsp) registerGenerics(pkg.generics, bindingsp, false);
     // Integer constants are folded first so a type range (a record element, an array
     // bound, an integer subtype) that names one resolves during type registration,
@@ -1194,6 +1264,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     m_constTypes.clear();
     m_enumConsts.clear();
     m_ambiguousLiterals.clear();
+    m_useImported.clear();
     m_ownedConsts.clear();
     m_types.clear();
     m_preConsts.clear();

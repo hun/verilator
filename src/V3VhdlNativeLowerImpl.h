@@ -178,6 +178,7 @@ class Lowering final {
         std::map<std::string, VType> types;  // Declared types by folded name
         std::set<std::string> ambiguousTypes;  // Type names imported from two packages
         std::set<std::string> ambiguousLiterals;  // Enumeration literals from two types
+        std::set<std::string> useImported;  // Names a use clause made visible
         std::map<std::string, AstConst*> constValues;  // Typed constants by folded name
         std::map<std::string, VType> constTypes;  // Type of each typed constant
         std::map<std::string, AstConst*> enumConsts;  // Enumeration literals by folded name
@@ -410,6 +411,9 @@ class Lowering final {
     AstPackage* m_pkgp = nullptr;  // Package whose signals are being emitted
     std::map<std::string, PackageSignal> m_packageSignals;  // Signals of the package emitted
     std::set<std::string> m_imported;  // Names that came from a used package
+    // Names a `use` clause or a selected name made visible; a package does not re-export
+    // them (IEEE 1076-2008 12.4)
+    std::set<std::string> m_useImported;
     std::set<std::string> m_ambiguousTypes;  // Type names imported from two packages
     std::set<std::string> m_ambiguousLiterals;  // Enumeration literals from two types
     bool m_stdLogicSigned = false;  // `use ieee.std_logic_signed.all` is in effect
@@ -777,6 +781,8 @@ class Lowering final {
     //! Make a package visible; `only` names one declaration to import instead
     void importPackage(const std::string& name, const std::string& only = "");
     void importInlineScope(const std::string& name);
+    //! A declaration hides a use-visible homograph and the ambiguity between such homographs
+    void declareName(const std::string& folded);
     //! Record integer constants that a type declaration may depend on
     void preScanIntConstants(const std::vector<Decl>& decls);
     //! A constant whose value is known only at run time, such as one initialized from a

@@ -994,6 +994,7 @@ void Lowering::registerType(const TypeDecl& decl) {
     }
     m_types[decl.name] = type;
     m_ambiguousTypes.erase(decl.name);
+    declareName(decl.name);  // The declaration hides a use-visible homograph
 }
 
 //! A mode view takes its record's type; its leaves are the elements it lists, with those of

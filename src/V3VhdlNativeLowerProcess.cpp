@@ -338,6 +338,7 @@ Lowering::ScopeSave Lowering::saveScope() const {
     saved.types = m_types;
     saved.ambiguousTypes = m_ambiguousTypes;
     saved.ambiguousLiterals = m_ambiguousLiterals;
+    saved.useImported = m_useImported;
     saved.constValues = m_constValues;
     saved.constTypes = m_constTypes;
     saved.enumConsts = m_enumConsts;
@@ -354,6 +355,7 @@ void Lowering::restoreScope(const ScopeSave& saved) {
     m_types = saved.types;
     m_ambiguousTypes = saved.ambiguousTypes;
     m_ambiguousLiterals = saved.ambiguousLiterals;
+    m_useImported = saved.useImported;
     m_constValues = saved.constValues;
     m_constTypes = saved.constTypes;
     m_enumConsts = saved.enumConsts;
@@ -411,6 +413,9 @@ void Lowering::emitProcessDecls(const Process& process, std::set<std::string>& v
 
 //! Register a declared name; a local declaration hides a name from a used package
 bool Lowering::reserveName(const std::string& folded, const std::string& spelling, FileLine* flp) {
+    // A local declaration hides the use-visible names, and an ambiguity between them goes
+    // with them (IEEE 1076-2008 12.4)
+    declareName(folded);
     if (m_imported.erase(folded)) {  // The local declaration shadows the package member
         m_consts.erase(folded);
         m_constValues.erase(folded);

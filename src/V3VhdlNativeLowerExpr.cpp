@@ -2880,7 +2880,7 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             flp->v3error("VHDL: enumeration literal '" + expr.spelling + "' is ambiguous.");
             return nullptr;
         }
-        const auto valueIt = m_constValues.find(expr.text);
+            const auto valueIt = m_constValues.find(expr.text);
         if (valueIt != m_constValues.end() || m_enumConsts.count(expr.text)) {
             if (write) {
                 flp->v3error("VHDL: cannot assign to constant '" + expr.spelling + "'.");
@@ -4039,6 +4039,7 @@ void Lowering::registerAlias(const AliasDecl& alias) {
         info.hasType = true;
     }
     m_aliases[alias.name] = info;
+    declareName(alias.name);  // The alias hides a use-visible homograph
 }
 
 //! `alias name is pkg.designator[signature];` is a synonym: it takes the designator's

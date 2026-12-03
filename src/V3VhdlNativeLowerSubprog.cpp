@@ -50,6 +50,7 @@ void Lowering::setScope(const ScopeSave& saved) {
     m_types = saved.types;
     m_ambiguousTypes = saved.ambiguousTypes;
     m_ambiguousLiterals = saved.ambiguousLiterals;
+    m_useImported = saved.useImported;
     m_constValues = saved.constValues;
     m_constTypes = saved.constTypes;
     m_enumConsts = saved.enumConsts;
@@ -86,6 +87,7 @@ bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs) {
 void Lowering::registerComponents(const std::vector<ComponentDecl>& components) {
     for (const ComponentDecl& component : components) {
         m_components[component.name] = &component;
+        declareName(component.name);
     }
 }
 
@@ -97,6 +99,7 @@ void Lowering::registerSubprograms(const std::vector<SubprogramDecl>& decls, int
         for (const FormalDecl& formal : decl.formals) checkStdTypeVisible(formal.type);
         if (decl.kind == SubprogramDecl::FUNCTION) checkStdTypeVisible(decl.returnType);
         m_imported.erase(decl.name);  // The local declaration shadows the package member
+        declareName(decl.name);
         std::vector<SubprogramRef>& refs = m_subprograms[decl.name];
         // A specification and its completing body are one subprogram; two bodies of one
         // declarative region are not, while an inner region hides the outer one
