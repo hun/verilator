@@ -269,10 +269,9 @@ public:
     bool isBrancher() const override { V3ERROR_NA_RETURN(true); }  // Node removed early
 };
 class AstCAwait final : public AstNodeStmt {
-    // C++'s co_await. While this is an expression in C++, in Verilator it is only used
-    // with void result types and always appears in statement position. There must never
-    // be a suspendable process that returns a value, so modeling as a statement instead.
+    // C++ co_await, optionally assigning its result
     // @astgen op1 := exprp : AstNodeExpr<AstNodeCCall|AstCFuncHard|AstCMethodHard>
+    // @astgen op2 := resultp : Optional[AstNodeExpr]  // Result assignment target
     //
     // @astgen ptr := m_sentreep : Optional[AstSenTree]  // Sentree related to this await
 public:
@@ -811,12 +810,15 @@ public:
 class AstFireEvent final : public AstNodeStmt {
     // '-> _' and '->> _' event trigger statements
     // @astgen op1 := operandp : AstNodeExpr
+    // @astgen op2 := timingControlp : Optional[AstNode]  // Delay or event control of '->>'
     const bool m_delayed;  // Delayed (->>) vs non-delayed (->)
 public:
-    AstFireEvent(FileLine* fl, AstNodeExpr* operandp, bool delayed)
+    AstFireEvent(FileLine* fl, AstNodeExpr* operandp, bool delayed,
+                 AstNode* timingControlp = nullptr)
         : ASTGEN_SUPER_FireEvent(fl)
         , m_delayed{delayed} {
         this->operandp(operandp);
+        this->timingControlp(timingControlp);
     }
     ASTGEN_MEMBERS_AstFireEvent;
     bool sameNode(const AstNode* samep) const override {
@@ -825,6 +827,7 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     bool isDelayed() const { return m_delayed; }
+    bool isTimingControl() const override { return timingControlp(); }
 };
 class AstForeach final : public AstNodeStmt {
     // @astgen op1 := headerp : AstForeachHeader

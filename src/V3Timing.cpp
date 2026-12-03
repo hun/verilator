@@ -35,11 +35,14 @@
 //   through paths leading to nodes that actually use VlProcess.
 //
 // TimingControlVisitor is the one that actually performs transformations:
+// - keep combinational coroutines scheduler-activated and guard them against reentry
 // - for each intra-assignment timing control:
 //     - if it's a continuous assignment, transform it into an always
 //     - introduce an intermediate variable
 //     - write the original RHS to the intermediate variable before the timing control
 //     - write the intermediate variable to the original LHS after the timing control
+// - for each '->>' event trigger with a timing control:
+//     - put the control and the trigger in a fork..join_none, as for an NBA
 // - for each delay:
 //     - scale it according to the module's timescale
 //     - replace it with a CAwait statement waiting on the global delay scheduler (with the
@@ -68,6 +71,7 @@
 #include "V3File.h"
 #include "V3Global.h"
 #include "V3Graph.h"
+#include "V3LinkLValue.h"
 #include "V3MemberMap.h"
 #include "V3SenExprBuilder.h"
 #include "V3SenTree.h"
@@ -84,7 +88,7 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 enum NodeFlag : uint8_t {
     T_SUSPENDEE = 1 << 0,  // Suspendable (due to dependence on another suspendable)
-    T_SUSPENDER = 1 << 1,  // Suspendable (has timing control)
+    T_SUSPENDER = 1 << 1,  // Suspendable due to a timing control (own or in a callee)
     T_ALLOCS_PROC = 1 << 2,  // Can allocate VlProcess
     T_FORCES_PROC = 1 << 3,  // Forces VlProcess allocation
     T_NEEDS_PROC = 1 << 4,  // Needs access to VlProcess if it's allocated
@@ -320,6 +324,8 @@ class TimingSuspendableVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (nodep->dpiExportImpl()) m_dpiExports.push_back(nodep);
         if (nodep->needsVlProcess()) addFlags(nodep, T_FORCES_PROC | T_NEEDS_PROC);
+        if (nodep->isProcessKill())
+            addFlags(nodep, T_SUSPENDEE);  // kill() either returns at once or never resumes
         DepVtx* const sVxp = getSuspendDepVtx(nodep);
         DepVtx* const pVxp = getNeedsProcDepVtx(nodep);
         if ((nodep->dpiImportWrapper() && nodep->dpiContext()) || nodep->dpiExportImpl()) {
@@ -356,7 +362,10 @@ class TimingSuspendableVisitor final : public VNVisitor {
                     // Suspendability and process affects typing, so they propagate both ways
                     DepVtx* const overriddenSVxp = getSuspendDepVtx(overriddenp);
                     DepVtx* const overriddenPVxp = getNeedsProcDepVtx(overriddenp);
-                    new V3GraphEdge{&m_suspGraph, sVxp, overriddenSVxp, P_SIGNATURE};
+                    // A base call can run this method only if the base is virtual
+                    if (overriddenp->isVirtual()) {
+                        new V3GraphEdge{&m_suspGraph, sVxp, overriddenSVxp, P_SIGNATURE};
+                    }
                     new V3GraphEdge{&m_suspGraph, overriddenSVxp, sVxp, P_SIGNATURE};
                     new V3GraphEdge{&m_procGraph, pVxp, overriddenPVxp, P_SIGNATURE};
                     new V3GraphEdge{&m_procGraph, overriddenPVxp, pVxp, P_SIGNATURE};
@@ -456,6 +465,7 @@ public:
             DepVtx& depVtx = static_cast<DepVtx&>(vtx);
             if (hasFlags(depVtx.nodep(), T_SUSPENDEE)) propagateFlags(&depVtx, T_SUSPENDEE);
             if (hasFlags(depVtx.nodep(), T_DPI_CALL)) propagateFlags(&depVtx, T_DPI_CALL);
+            if (hasFlags(depVtx.nodep(), T_SUSPENDER)) propagateFlags(&depVtx, T_SUSPENDER);
         }
 
         for (AstCFunc* const dpiExportp : m_dpiExports) {
@@ -542,6 +552,7 @@ class TimingControlVisitor final : public VNVisitor {
 
     // Unique names
     V3UniqueNames m_dlyforkNames{"__Vdlyfork"};  // Names for temp AssignW vars
+    V3UniqueNames m_intraHandleNames{"__Vintrahnd"};  // Intra assign delay handle var names
     V3UniqueNames m_intraValueNames{"__Vintraval"};  // Intra assign delay value var names
     V3UniqueNames m_intraIndexNames{"__Vintraidx"};  // Intra assign delay index var names
     V3UniqueNames m_intraLsbNames{"__Vintralsb"};  // Intra assign delay LSB var names
@@ -551,6 +562,8 @@ class TimingControlVisitor final : public VNVisitor {
     // Module level temporary variables, shared by instances
     V3SharedTmps m_assignWTmps{"__VassignWtmp", VVarType::MODULETEMP};  // Delayed AssignW values
     V3SharedTmps m_assignWGens{"__VassignWgen", VVarType::MODULETEMP};  // AssignW generations
+    // Combinational active flags
+    V3SharedTmps m_combActive{"__VcombActive", VVarType::MODULETEMP};
 
     // DTypes
     AstBasicDType* m_forkDtp = nullptr;  // Fork variable type
@@ -573,11 +586,69 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statSuspendableProcs = 0;  // Number of suspendable processes
 
     // METHODS
-    // Transform an assignment with an intra timing control into a timing control with the
-    // assignment under it
-    AstNodeStmt* factorOutTimingControl(AstNodeAssign* nodep) const {
+    // Replace valuep of a statement with a temporary assigned just before beforep. A pending
+    // update (NBA or '->>' with a timing control) keeps its own value.
+    void replaceWithIntermediate(AstNodeStmt* nodep, AstNode* beforep, AstNodeExpr* valuep,
+                                 const std::string& name, bool pending) {
+        FileLine* const flp = nodep->fileline();
+        AstVarScope* const newvscp = createTemp(flp, name, valuep->dtypep());
+        if (!m_underProcedure) {
+            // The new vars are locals if we're in a function.
+            // These intra-assignment vars will later be passed to forked processes by value.
+            localizeVars(m_procp, {newvscp->varp()});
+        } else if (pending) {
+            newvscp->forkByValue(true);
+        }
+        valuep->replaceWith(new AstVarRef{flp, newvscp, VAccess::READ});
+        beforep->addHereThisAsNext(
+            new AstAssign{flp, new AstVarRef{flp, newvscp, VAccess::WRITE}, valuep});
+    }
+    // Pending updates evaluate the indices selecting the target now (IEEE 1800-2023 10.4.2), in
+    // order, each as a whole, also the selects and function calls in it. So follow the selects of
+    // the target up from the variable, not into their indices. As an example, this transforms
+    // 'x[a[i]][f(j)] <= #1 y' into 't0 = a[i]; t1 = f(j); x[t0][t1] <= #1 y'.
+    // The class or virtual interface handles the target is a member of are evaluated now too.
+    // V3Const has split NBAs to concatenations, also streamed, into NBAs to each part.
+    void evaluateTargetIndicesNow(AstNodeStmt* nodep, AstNode* beforep, AstNodeExpr* targetp) {
+        for (AstNode* exprp = targetp->baseFromp(true); exprp != nodep;
+             exprp = exprp->firstAbovep()) {
+            if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+                // widthp should be const
+                if (!VN_IS(selp->lsbp(), Const)) {
+                    replaceWithIntermediate(nodep, beforep, selp->lsbp(),
+                                            m_intraLsbNames.get(nodep), true);
+                }
+            } else if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                if (!VN_IS(selp->bitp(), Const)) {
+                    replaceWithIntermediate(nodep, beforep, selp->bitp(),
+                                            m_intraIndexNames.get(nodep), true);
+                }
+            } else if (const AstMemberRef* const memberp = VN_CAST(exprp, MemberRef)) {
+                AstNodeExpr* const handlep = memberp->fromp();
+                const AstNodeDType* const dtypep = handlep->dtypep()->skipRefp();
+                if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, IfaceRefDType)) {
+                    V3LinkLValue::linkLValueSet(handlep, VAccess::READ);
+                    replaceWithIntermediate(nodep, beforep, handlep, m_intraHandleNames.get(nodep),
+                                            true);
+                }
+            }
+        }
+    }
+    // The process executing a pending update evaluates its delay (IEEE 1800-2023 4.9.4), not the
+    // forked process, if it has side effects, e.g. calling a function that checks its process. A
+    // pure one is evaluated as the forked process starts, at once.
+    void evaluateImpureDelayNow(AstNodeStmt* nodep, AstNode* beforep, AstNode* timingp) {
+        if (AstDelay* const delayp = VN_CAST(timingp, Delay)) {
+            if (!delayp->lhsp()->isPure()) {
+                replaceWithIntermediate(nodep, beforep, delayp->lhsp(),
+                                        m_intraValueNames.get(nodep), true);
+            }
+        }
+    }
+    // Transform a statement with an intra timing control into a timing control with the
+    // statement under it
+    AstNodeStmt* factorOutTimingControl(AstNodeStmt* nodep, AstNode* controlp) const {
         AstNodeStmt* stmtp = nodep;
-        AstNode* const controlp = nodep->timingControlp();
         if (AstDelay* const delayp = VN_CAST(controlp, Delay)) {
             stmtp->replaceWith(delayp->unlinkFrBack());
             delayp->addStmtsp(stmtp);
@@ -929,8 +1000,6 @@ class TimingControlVisitor final : public VNVisitor {
         m_underProcedure = true;
         // Workaround for killing `always` processes (doing that is pretty much UB)
         // TODO: Disallow killing `always` at runtime (throw an error)
-        // Skip for combinational blocks; if the body has timing controls
-        // iterateChildren will add T_SUSPENDEE, otherwise it would spin.
         if (hasFlags(nodep, T_HAS_PROC)
             && !(m_activep && m_activep->sentreep() && m_activep->sentreep()->hasCombo()))
             addFlags(nodep, T_SUSPENDEE);
@@ -940,6 +1009,25 @@ class TimingControlVisitor final : public VNVisitor {
         if (!hasFlags(nodep, T_SUSPENDEE)) return;
         FileLine* const flp = nodep->fileline();
         AstSenTree* const sentreep = m_activep->sentreep();
+        if (sentreep->hasCombo() && !hasFlags(nodep, T_SUSPENDER)) {
+            // Suspendable only due to kill(). Stays scheduler-activated (not lowered to
+            // 'initial forever'), so mark it suspendable here: V3Order emits it as a coroutine.
+            // Leave active set permanently when killed.
+            nodep->setSuspendable();
+            ++m_statSuspendableProcs;
+            AstVarScope* const activeVscp = m_combActive.make(flp, m_scopep, 1);
+            activeVscp->varp()->setIgnoreSchedWrite();  // Do not retrigger on guard changes
+            AstNodeStmt* const bodyp = nodep->stmtsp()->unlinkFrBackWithNext();
+            AstIf* const ifp = new AstIf{
+                flp, new AstLogNot{flp, new AstVarRef{flp, activeVscp, VAccess::READ}}};
+            ifp->addThensp(new AstAssign{flp, new AstVarRef{flp, activeVscp, VAccess::WRITE},
+                                         new AstConst{flp, AstConst::BitTrue{}}});
+            ifp->addThensp(bodyp);
+            ifp->addThensp(new AstAssign{flp, new AstVarRef{flp, activeVscp, VAccess::WRITE},
+                                         new AstConst{flp, AstConst::BitFalse{}}});
+            nodep->addStmtsp(ifp);
+            return;
+        }
         if (sentreep->hasClocked()) {
             AstNodeStmt* const bodysp = nodep->stmtsp()->unlinkFrBackWithNext();
             auto* const controlp = new AstEventControl{flp, sentreep->cloneTree(false), bodysp};
@@ -973,6 +1061,28 @@ class TimingControlVisitor final : public VNVisitor {
         if (!hasFlags(nodep, T_SUSPENDEE)) return;
 
         nodep->rtnType("VlCoroutine");
+
+        if (nodep->isProcessKill()) {
+            FileLine* const flp = nodep->fileline();
+            AstCExpr* const processp = new AstCExpr{flp, "vlProcess"};
+            processp->dtypeSetVoid();
+            AstCMethodHard* const isKilledp
+                = new AstCMethodHard{flp, processp, VCMethod::PROCESS_IS_KILLED};
+            isKilledp->usePtr(true);
+            isKilledp->dtypeSetBit();
+            AstIf* const ifp = new AstIf{flp, isKilledp};
+
+            AstCMethodHard* const foreverMethodp = new AstCMethodHard{
+                flp, new AstVarRef{flp, getCreateDelayScheduler(), VAccess::WRITE},
+                VCMethod::SCHED_WAIT_FOREVER};
+            foreverMethodp->dtypeSetVoid();
+            addProcessInfo(foreverMethodp);
+            addDebugInfo(foreverMethodp);
+            AstCAwait* const awaitp = new AstCAwait{flp, foreverMethodp};
+            ifp->addThensp(awaitp);
+
+            nodep->addStmtsp(ifp);
+        }
         // If in a class, create a shared pointer to 'this'
         if (m_classp) {
             AstCStmt* const cstmtp = new AstCStmt{nodep->fileline(), "VL_KEEP_THIS;"};
@@ -1011,6 +1121,19 @@ class TimingControlVisitor final : public VNVisitor {
 
         if (funcp->needsVlProcess()) m_hasProcess = true;
         if (hasFlags(funcp, T_SUSPENDEE) && !nodep->user1SetOnce()) {  // If suspendable
+            if (VN_IS(nodep, CNew)) {
+                if (VN_IS(nodep->dtypep(), VoidDType)) {
+                    iterateChildren(nodep);
+                    return;
+                }
+                AstAssign* const assignp = VN_AS(nodep->backp(), Assign);
+                AstCAwait* const awaitp = new AstCAwait{nodep->fileline(), nodep->unlinkFrBack()};
+                awaitp->resultp(assignp->lhsp()->unlinkFrBack());
+                assignp->replaceWith(awaitp);
+                VL_DO_DANGLING(pushDeletep(assignp), assignp);
+                iterateChildren(awaitp);
+                return;
+            }
             // Calls to suspendables are always void return type, hence parent must be StmtExpr
             AstStmtExpr* const stmtp = VN_AS(nodep->backp(), StmtExpr);
             stmtp->replaceWith(new AstCAwait{nodep->fileline(), nodep->unlinkFrBack()});
@@ -1220,7 +1343,7 @@ class TimingControlVisitor final : public VNVisitor {
         if (nodep->user1SetOnce()) return;
         UINFO(9, "control-visit " << nodep);
         FileLine* const flp = nodep->fileline();
-        AstNodeStmt* controlp = factorOutTimingControl(nodep);
+        AstNodeStmt* controlp = factorOutTimingControl(nodep, nodep->timingControlp());
         const bool inAssignDly = VN_IS(nodep, AssignDly);
         // Handle the intra assignment timing control
         if (!controlp) {
@@ -1229,9 +1352,6 @@ class TimingControlVisitor final : public VNVisitor {
         }
         // The timing control, which is put in a fork for an NBA
         AstNode* const timingp = controlp;
-        // The new vars are locals if we're in a function.
-        // These intra-assignment vars will later be passed to forked processes by value.
-        const bool localVars = !m_underProcedure;
         // Special case for NBA
         if (inAssignDly) {
             // Put it in a fork so it doesn't block
@@ -1245,51 +1365,28 @@ class TimingControlVisitor final : public VNVisitor {
             controlp = forkp;
         }
         UASSERT_OBJ(nodep, controlp, "Assignment should have timing control");
-        // Function for replacing values with intermediate variables
-        const auto replaceWithIntermediate
-            = [&](AstNodeExpr* const valuep, const std::string& name) {
-                  AstVarScope* const newvscp = createTemp(flp, name, valuep->dtypep());
-                  if (localVars) {
-                      localizeVars(m_procp, {newvscp->varp()});
-                  } else if (inAssignDly) {
-                      // A pending update keeps its own value, even if its process schedules more
-                      newvscp->forkByValue(true);
-                  }
-                  valuep->replaceWith(new AstVarRef{flp, newvscp, VAccess::READ});
-                  controlp->addHereThisAsNext(
-                      new AstAssign{flp, new AstVarRef{flp, newvscp, VAccess::WRITE}, valuep});
-              };
-        // NBAs with delays evaluate the indices selecting the target now (IEEE 1800-2023 10.4.2),
-        // in order, each as a whole, also the selects and function calls in it. So follow the
-        // selects of the target up from the variable, not into their indices. As an example, this
-        // transforms 'x[a[i]][f(j)] <= #1 y' into 't0 = a[i]; t1 = f(j); x[t0][t1] <= #1 y'.
-        // V3Const has split NBAs to concatenations, also streamed, into NBAs to each part.
-        if (inAssignDly) {
-            for (AstNode* exprp = nodep->lhsp()->baseFromp(true); exprp != nodep;
-                 exprp = exprp->firstAbovep()) {
-                if (AstSel* const selp = VN_CAST(exprp, Sel)) {
-                    // widthp should be const
-                    if (!VN_IS(selp->lsbp(), Const)) {
-                        replaceWithIntermediate(selp->lsbp(), m_intraLsbNames.get(nodep));
-                    }
-                } else if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
-                    if (!VN_IS(selp->bitp(), Const)) {
-                        replaceWithIntermediate(selp->bitp(), m_intraIndexNames.get(nodep));
-                    }
-                }
-            }
-        }
+        // NBAs with delays evaluate the indices selecting the target now (IEEE 1800-2023 10.4.2)
+        if (inAssignDly) evaluateTargetIndicesNow(nodep, controlp, nodep->lhsp());
         // Replace the RHS with an intermediate value var
-        replaceWithIntermediate(nodep->rhsp(), m_intraValueNames.get(nodep));
-        if (!inAssignDly) return;
-        // The process executing the NBA evaluates its delay (IEEE 1800-2023 4.9.4), not the forked
-        // process, if it has side effects, e.g. calling a function that checks its process. A pure
-        // one is evaluated as the forked process starts, at once.
-        if (AstDelay* const delayp = VN_CAST(timingp, Delay)) {
-            if (!delayp->lhsp()->isPure()) {
-                replaceWithIntermediate(delayp->lhsp(), m_intraValueNames.get(nodep));
-            }
+        replaceWithIntermediate(nodep, controlp, nodep->rhsp(), m_intraValueNames.get(nodep),
+                                inAssignDly);
+        if (inAssignDly) evaluateImpureDelayNow(nodep, controlp, timingp);
+    }
+    void visit(AstFireEvent* nodep) override {
+        AstNodeStmt* const controlp = factorOutTimingControl(nodep, nodep->timingControlp());
+        if (!controlp) {
+            iterateChildren(nodep);
+            return;
         }
+        // Put the trigger in a fork so the process doesn't block, as for an NBA
+        FileLine* const flp = nodep->fileline();
+        AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
+        controlp->replaceWith(forkp);
+        AstForkItem* const itemp = new AstForkItem{flp, controlp};
+        forkp->addForksp(itemp);
+        addFlags(itemp, T_NBA_UPDATE);
+        evaluateTargetIndicesNow(nodep, forkp, nodep->operandp());
+        evaluateImpureDelayNow(nodep, forkp, controlp);
     }
     void visit(AstAssignW* nodep) override {
         FileLine* const flp = nodep->fileline();

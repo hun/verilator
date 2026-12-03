@@ -88,7 +88,8 @@ class EmitCLazyDecls final : public VNVisitorConst {
     void visit(AstVarRef* nodep) override {
         AstVar* const varp = nodep->varp();
         // Only constant pool symbols are lazy declared for now ...
-        if (EmitCParentModule::get(varp)->isConstPool()) lazyDeclareConstPoolVar(varp);
+        const AstNodeModule* const varModp = EmitCParentModule::get(varp);
+        if (varModp && varModp->isConstPool()) lazyDeclareConstPoolVar(varp);
     }
 
     void visit(AstExecGraph* nodep) override {
@@ -137,7 +138,8 @@ protected:
     const AstNodeModule* m_modp = nullptr;  // Current module being emitted
     const AstCFunc* m_cfuncp = nullptr;  // Current function being emitted
     bool m_instantiatesOwnProcess = false;  // Statement that instantiates its own process
-    const AstClassPackage* m_classOrPackagep = nullptr;  // Pointer to current class or package
+    // Current class's ClassPackage (or the class itself if it has none), or current ClassPackage
+    const AstNodeModule* m_classOrPackagep = nullptr;
     string m_classOrPackageHash;  // Hash of class or package name
 
     bool constructorNeedsProcess(const AstClass* const classp) {
@@ -401,6 +403,9 @@ public:
         for (const AstClassExtends* const extp : classp->extendspList()) {
             if (extp->classp()->isInterfaceClass()) continue;
             if (extp->classp()->useVirtualPublic()) continue;
+            const AstCFunc* const ctorp
+                = VN_CAST(m_memberMap.findMember(extp->classp(), "new"), CFunc);
+            if (ctorp && ctorp->isCoroutine()) puts("co_await ");
             puts(EmitCUtil::prefixNameProtect(extp->classp()));
             puts("::init");
             if (constructorNeedsProcess(extp->classp())) {
@@ -563,12 +568,18 @@ public:
         puts("_");
         emitRU(fromDtp);
         emitIQW(elemDtp);
+        // A wide result is written to a temporary of the dtype's width
+        UASSERT_OBJ(nodep->isWide() ? nodep->packedWidth() == nodep->widthMin()
+                                    : nodep->packedWidth() <= VL_QUADSIZE,
+                    nodep, "Packed width does not fit the result");
+        const string packedWidth = cvtToStr(nodep->packedWidth());
         if (descending) {
             // Wrap source in VL_PACK_REVERSED so VL_PACK sees ascending order
-            emitOpName(nodep, "(%nw, %rw, %P, VL_PACK_REVERSED(%li))", nodep->fromp(), elemDtp,
-                       nullptr);
+            emitOpName(nodep, "(" + packedWidth + ", %rw, %P, VL_PACK_REVERSED(%li))",
+                       nodep->fromp(), elemDtp, nullptr);
         } else {
-            emitOpName(nodep, "(%nw, %rw, %P, %li)", nodep->fromp(), elemDtp, nullptr);
+            emitOpName(nodep, "(" + packedWidth + ", %rw, %P, %li)", nodep->fromp(), elemDtp,
+                       nullptr);
         }
     }
 
@@ -771,11 +782,9 @@ public:
                    // Whuch we don't want to do as slows compiler down.
                    && !VN_IS(nodep->rhsp(), VarRef)  //
                    && !VN_IS(nodep->rhsp(), ConsArray)  //
-                   && !VN_IS(nodep->rhsp(), AssocSel)  //
-                   && !VN_IS(nodep->rhsp(), WildcardSel)  //
+                   && !VN_IS(nodep->rhsp(), NodeSel)  //
                    && !VN_IS(nodep->rhsp(), MemberRef)  //
                    && !VN_IS(nodep->rhsp(), StructSel)  //
-                   && !VN_IS(nodep->rhsp(), ArraySel)  //
                    && !VN_IS(nodep->rhsp(), ExprStmt)) {
             // Wide functions assign into the array directly, don't need separate assign statement
             m_wideTempRefp = VN_AS(nodep->lhsp(), VarRef);
@@ -816,20 +825,31 @@ public:
     void visit(AstAssocSel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
         const std::string atFunc = nodep->isLValue() ? ".atWrite(" : ".at(";
-        putnbs(nodep, atFunc);
-        AstAssocArrayDType* const adtypep
-            = VN_AS(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType);
-        UASSERT_OBJ(adtypep, nodep, "Associative select on non-associative type");
+        putns(nodep, atFunc);
+        iterateAndNextConstNull(nodep->bitp());
+        puts(")");
+    }
+    void visit(AstDynArraySel* nodep) override {
+        iterateAndNextConstNull(nodep->fromp());
+        // Out of range writes go to a temporary (IEEE 1800-2023 7.4.6)
+        const std::string atFunc = nodep->isLValue() ? ".atWrite(" : ".at(";
+        putns(nodep, atFunc);
+        iterateAndNextConstNull(nodep->bitp());
+        puts(")");
+    }
+    void visit(AstQueueSel* nodep) override {
+        iterateAndNextConstNull(nodep->fromp());
+        // Writing one past the last element appends (IEEE 1800-2023 7.10.1)
+        std::string atFunc = nodep->isLValue() ? ".atWriteAppend" : ".at";
+        if (nodep->fromBack()) atFunc += "Back";
+        putns(nodep, atFunc + "(");
         iterateAndNextConstNull(nodep->bitp());
         puts(")");
     }
     void visit(AstWildcardSel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
         const std::string atFunc = nodep->isLValue() ? ".atWrite(" : ".at(";
-        putnbs(nodep, atFunc);
-        AstWildcardArrayDType* const adtypep
-            = VN_AS(nodep->fromp()->dtypep()->skipRefp(), WildcardArrayDType);
-        UASSERT_OBJ(adtypep, nodep, "Wildcard select on non-wildcard-associative type");
+        putns(nodep, atFunc);
         iterateAndNextConstNull(nodep->bitp());
         puts(")");
     }
@@ -875,6 +895,10 @@ public:
         emitCCallArgs(nodep, "", m_cfuncp->needsVlProcess());
     }
     void visit(AstCAwait* nodep) override {
+        if (nodep->resultp()) {
+            iterateConst(nodep->resultp());
+            puts(" = ");
+        }
         putns(nodep, "co_await ");
         iterateConst(nodep->exprp());
         puts(";\n");
@@ -914,8 +938,9 @@ public:
             putConstructorSubinit(VN_AS(m_cfuncp->scopep()->modp(), Class), nodep);
             return;
         }
-        // assignment case;
-        putns(nodep, "VL_NEW(" + EmitCUtil::prefixNameProtect(nodep->dtypep()) + ", "
+        const bool isCoroutine = nodep->funcp()->isCoroutine();
+        const string className = EmitCUtil::prefixNameProtect(nodep->dtypep());
+        putns(nodep, (isCoroutine ? "VL_NEW_ASYNC(" : "VL_NEW(") + className + ", "
                          + optionalProcArg(nodep->dtypep()) + "vlSymsp");
         putCommaIterateNext(nodep->argsp(), true);
         puts(")");

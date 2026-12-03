@@ -202,6 +202,9 @@ class BeginVisitor final : public VNVisitor {
     }
     void visit(AstFork* nodep) override {
         if (nodep->user1SetOnce()) return;
+        VL_RESTORER_COPY(m_displayScope);
+        VL_RESTORER_COPY(m_namedScope);
+        VL_RESTORER_COPY(m_unnamedScope);
         dotNames(nodep->name(), nodep->fileline(), "__FORK__");
         iterateChildren(nodep);
         if (AstNode* const declsp = nodep->declsp()) {
@@ -625,7 +628,6 @@ AstNode* V3Begin::convertToWhile(AstForeach* nodep) {
                         indexp->dtypeSetInt();
                     }
                     subfromp = new AstArraySel{fl, subfromp, indexp};
-                    subfromp->dtypep(adtypep->subDTypep());
                 }
             } else if (const AstBasicDType* const adtypep = VN_CAST(fromDtp, BasicDType)) {
                 if (adtypep->isString()) {
@@ -638,6 +640,11 @@ AstNode* V3Begin::convertToWhile(AstForeach* nodep) {
                     loopp = createForeachLoopRanged(nodep, blockp, bodyPointp, subfromp, varp,
                                                     adtypep->declRange());
                 }
+            } else if (const AstStructDType* const sdtypep = VN_CAST(fromDtp, StructDType)) {
+                // Packed struct, as a [n-1:0] vector (unpacked is rejected in V3Width)
+                UASSERT_OBJ(sdtypep->packed(), nodep, "foreach on unpacked " << sdtypep);
+                loopp = createForeachLoopRanged(nodep, blockp, bodyPointp, subfromp, varp,
+                                                sdtypep->declRange());
             } else if (VN_IS(fromDtp, DynArrayDType) || VN_IS(fromDtp, QueueDType)) {
                 AstConst* const leftp = new AstConst{fl, 0};
                 AstNodeExpr* const rightp
@@ -647,8 +654,11 @@ AstNode* V3Begin::convertToWhile(AstForeach* nodep) {
                 rightp->protect(false);
                 loopp = createForeachLoop(nodep, blockp, bodyPointp, arrayMayResize, subfromp,
                                           varp, leftp, rightp, VNType::Lt);
-                subfromp = new AstCMethodHard{fl, subfromp, VCMethod::ARRAY_AT, varRefp};
-                subfromp->dtypep(fromDtp->subDTypep());
+                if (VN_IS(fromDtp, DynArrayDType)) {
+                    subfromp = new AstDynArraySel{fl, subfromp, varRefp};
+                } else {
+                    subfromp = new AstQueueSel{fl, subfromp, varRefp};
+                }
             } else if (VN_IS(fromDtp, AssocArrayDType) || VN_IS(fromDtp, WildcardArrayDType)) {
                 // Make this: var KEY_TYPE index;
                 //            bit index__Vfirst;
@@ -657,8 +667,11 @@ AstNode* V3Begin::convertToWhile(AstForeach* nodep) {
                 //                 do body while (index__Vfirst || 0 != array.next(index))
                 loopp = createForeachAssoc(fl, blockp, varp, subfromp, fromDtp, bodyPointp);
                 AstVarRef* varRefp = new AstVarRef{fl, varp, VAccess::READ};
-                subfromp = new AstCMethodHard{fl, subfromp, VCMethod::ARRAY_AT, varRefp};
-                subfromp->dtypep(fromDtp->subDTypep());
+                if (VN_IS(fromDtp, AssocArrayDType)) {
+                    subfromp = new AstAssocSel{fl, subfromp, varRefp};
+                } else {
+                    subfromp = new AstWildcardSel{fl, subfromp, varRefp};
+                }
             }
             UASSERT_OBJ(loopp, argsp, "unable to foreach " << fromDtp);
             // New loop goes UNDER previous loop

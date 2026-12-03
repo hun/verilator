@@ -29,11 +29,26 @@
 #include <memory>
 #define VERILATOR_VERILATED_VPI_CPP_
 
+// VL_API_EXPORT, when defined, also marks the VPI functions
+#if defined(VL_API_EXPORT) && !defined(PLI_DLLESPEC)
+#define PLI_DLLESPEC VL_API_EXPORT
+#endif
+
+// On MSVC++ we want vpi_user.h to declare the VPI functions as exports, not imports
+#define PLI_PROTOTYPES
+#define PROTO_PARAMS(params) params
+#undef XXTERN
+#define XXTERN PLI_EXTERN PLI_DLLESPEC
+#undef EETERN
+#define EETERN PLI_EXTERN PLI_DLLESPEC
+
+#include "vltstd/vpi_user.h"
+
+// These must come after vpi_user.h, as verilated_vpi.h includes vpi_user.h itself and
+// vpi_user.h's include guard makes a second inclusion a no-op
 #include "verilated.h"
 #include "verilated_imp.h"
 #include "verilated_vpi.h"
-
-#include "vltstd/vpi_user.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -4811,7 +4826,15 @@ PLI_INT32 vpi_printf(PLI_BYTE8* formatp, ...) {
 PLI_INT32 vpi_vprintf(PLI_BYTE8* formatp, va_list ap) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
-    return VL_VPRINTF(formatp, ap);
+    static thread_local std::string t_buf;
+    va_list aq;
+    va_copy(aq, ap);
+    const int chars = VL_VSNPRINTF(nullptr, 0, formatp, aq);
+    va_end(aq);
+    if (VL_UNLIKELY(chars < 0)) return chars;
+    t_buf.resize(static_cast<size_t>(chars) + 1);
+    VL_VSNPRINTF(&t_buf[0], t_buf.size(), formatp, ap);
+    return VL_PRINTF("%s", t_buf.c_str());
 }
 
 // cppcheck-suppress constParameterPointer
