@@ -320,12 +320,12 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, AstNodeDType
                 choicep->flp->v3error("VHDL: empty choice range.");
                 return false;
             }
-            if ((right - left) * step >= MAX_CHOICE_RANGE_VALUES && wideOut
-                && choiceType.kind == VType::INT) {
+            const int64_t count = (right - left) * step + 1;
+            if (count > MAX_EXPANDED_RANGE_VALUES && wideOut && choiceType.kind == VType::INT) {
                 wideOut->emplace_back(std::min(left, right), std::max(left, right));
                 continue;
             }
-            if ((right - left) * step >= MAX_CHOICE_RANGE_VALUES) {
+            if (count > MAX_CHOICE_RANGE_VALUES) {
                 // Only an integer selector has a range this wide to choose
                 choicep->flp->v3error("VHDL: a choice range of more than "
                                       + std::to_string(MAX_CHOICE_RANGE_VALUES)
@@ -399,7 +399,7 @@ bool Lowering::choiceListWide(const std::vector<ExprP>& choices) {
         int64_t low = 0;
         int64_t high = 0;
         if (choicep && choiceRangeBounds(*choicep, low, high)
-            && high - low >= MAX_CHOICE_RANGE_VALUES) {
+            && high - low >= MAX_EXPANDED_RANGE_VALUES) {
             return true;
         }
     }
@@ -1252,7 +1252,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
                 int64_t low = 0;
                 int64_t high = 0;
                 if (choicep && choiceRangeBounds(*choicep, low, high)
-                    && high - low >= MAX_CHOICE_RANGE_VALUES) {
+                    && high - low >= MAX_EXPANDED_RANGE_VALUES) {
                     wide = true;
                 }
             }

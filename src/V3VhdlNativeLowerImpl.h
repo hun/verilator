@@ -52,7 +52,10 @@ static constexpr std::size_t MAX_TRACKED_VALUE_NODES = 256;
 static constexpr int MAX_FOLD_CONST_WIDTH = 1 << 20;
 //! Maximum width of one array object, so a size the model cannot hold fails at its declaration
 static constexpr int64_t MAX_TYPE_WIDTH = 1 << 28;
-//! Maximum number of case items one choice range expands to
+//! Maximum number of values an integer choice range expands to; a wider one is a comparison,
+//! so a design with many wide ranges does not turn into that many case items
+static constexpr int64_t MAX_EXPANDED_RANGE_VALUES = 16;
+//! Maximum number of case items one choice range expands to on any other selector
 static constexpr int64_t MAX_CHOICE_RANGE_VALUES = 1 << 16;
 //! Maximum AST cost of the element writes folded into one function body
 static constexpr int64_t MAX_FOLD_WRITE_COST = 1 << 18;
