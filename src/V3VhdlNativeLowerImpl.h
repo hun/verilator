@@ -435,6 +435,8 @@ class Lowering final {
     std::set<std::string> m_stdUses;
     //! Element structure of an array dtype, including a function result's return type
     std::map<AstNodeDType*, VType> m_arrayDtypes;
+    //! The enumeration type behind a dtype; its literal list is built once per dtype
+    mutable std::map<AstNodeDType*, VType> m_enumDtypes;
     //! The array structure of one lowering of an expression, which its packed dtype loses
     struct LoweredType final {
         const AstNodeExpr* nodep;  // The lowered expression the type belongs to
@@ -578,18 +580,27 @@ class Lowering final {
         }
         return type;
     }
-    //! The enumeration type behind a dtype, with its literal order, if it has one
-    static bool enumTypeOfDType(AstNodeDType* dtp, VType& out) {
+    //! The enumeration type behind a dtype, with its literal order, if it has one. A dtype
+    //! keeps its items, so the list is built once and its name index shared thereafter.
+    bool enumTypeOfDType(AstNodeDType* dtp, VType& out) const {
         AstEnumDType* const enump = VN_CAST(dtp->skipRefToEnump(), EnumDType);
         if (!enump) return false;
+        const auto cached = m_enumDtypes.find(dtp);
+        if (cached != m_enumDtypes.end()) {
+            out = cached->second;
+            return true;
+        }
         out = VType{};
         out.kind = VType::ENUM;
         out.dtp = dtp;
         out.width = dtp->width();
+        std::vector<std::string> literals;
         for (AstEnumItem* itemp = enump->itemsp(); itemp;
              itemp = VN_CAST(itemp->nextp(), EnumItem)) {
-            out.literals.push_back(itemp->name());
+            literals.push_back(itemp->name());
         }
+        out.literals.assign(std::move(literals));
+        m_enumDtypes[dtp] = out;
         return true;
     }
     //! Type of a lowered operand. A designator keeps the declared array structure,

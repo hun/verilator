@@ -22,8 +22,10 @@
 #include "V3Ast.h"
 #include "V3VhdlNativeLower.h"
 
+#include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace vhdlnative {
@@ -38,6 +40,76 @@ struct VField final {
     int offset = 0;  // Bit offset of the element
     int width = 1;  // Bit width of the element
     VTypeP type;  // Subtype of the element
+};
+
+//! A list of names shared between copies of a VType, so copying a type stays O(1) and a
+//! name lookup is a hash lookup however many names the list holds. The list is built
+//! before any lookup and never written, so its name index is built once and shared too.
+template <typename T>
+class VSharedList final {
+    using Vect = std::vector<T>;
+    using NameIndex = std::unordered_map<std::string, int>;
+    struct Impl final {
+        Vect vect;
+        mutable NameIndex index;  // Name -> first position, built by ensureIndex
+        mutable bool indexed = false;
+        static std::string keyOf(const VField& field) { return field.name; }
+        static std::string keyOf(const std::string& name) { return name; }
+        void ensureIndex() const {
+            if (indexed) return;
+            index.clear();
+            index.reserve(vect.size());
+            for (std::size_t position = 0; position < vect.size(); ++position) {
+                index.emplace(keyOf(vect[position]), static_cast<int>(position));
+            }
+            indexed = true;
+        }
+    };
+    std::shared_ptr<Impl> m_implp;  // Null for an empty list
+
+public:
+    using const_iterator = typename Vect::const_iterator;
+    VSharedList() = default;
+    VSharedList(const VSharedList&) = default;
+    VSharedList& operator=(const VSharedList&) = default;
+    //! Take over a list the caller built
+    void assign(Vect values) {
+        if (values.empty()) {
+            m_implp.reset();
+        } else {
+            m_implp = std::make_shared<Impl>();
+            m_implp->vect = std::move(values);
+        }
+    }
+    //! The list for in-place editing, detached from any other owner
+    Vect& mutate() {
+        if (!m_implp) {
+            m_implp = std::make_shared<Impl>();
+        } else if (m_implp.use_count() > 1) {
+            m_implp = std::make_shared<Impl>(*m_implp);
+        }
+        m_implp->indexed = false;
+        return m_implp->vect;
+    }
+    //! Position of the element named `key`, or -1. Identifiers are stored folded, and a
+    //! character literal's name keeps its case, so an exact key is what the caller passes.
+    int find(const std::string& key) const {
+        if (!m_implp) return -1;
+        m_implp->ensureIndex();
+        const auto found = m_implp->index.find(key);
+        return found == m_implp->index.end() ? -1 : found->second;
+    }
+    const_iterator begin() const { return vect().begin(); }
+    const_iterator end() const { return vect().end(); }
+    std::size_t size() const { return vect().size(); }
+    bool empty() const { return vect().empty(); }
+    const T& operator[](std::size_t index) const { return vect()[index]; }
+
+private:
+    const Vect& vect() const {
+        static const Vect kEmpty;
+        return m_implp ? m_implp->vect : kEmpty;
+    }
 };
 
 //! VHDL type as it survives into the committed AST
@@ -58,10 +130,19 @@ struct VType final {
     int intHigh = 0;  // Upper bound of the INTEGER subtype
     VTypeP elemp;  // ARRAY: element type
     int elemWidth = 1;  // ARRAY: width of one element
-    std::vector<VField> fields;  // RECORD: most significant element first
-    std::vector<std::string> literals;  // ENUM: literal names in declaration order
+    VSharedList<VField> fields;  // RECORD: most significant element first
+    VSharedList<std::string> literals;  // ENUM: literal names in declaration order
     // A mode view declaration: the record is this type and viewp says how each element is driven
     std::shared_ptr<const ViewInfo> viewp;
+
+    //! Position of the element or literal `name`, or -1. The list builds its name index
+    //! once and shares it between every copy, so a lookup costs a hash lookup.
+    int indexOf(const std::string& name) const {
+        if (kind == RECORD) return fields.find(name);
+        if (kind == ENUM) return literals.find(name);
+        return -1;
+    }
+    bool declares(const std::string& name) const { return indexOf(name) >= 0; }
 
     bool isVector() const { return kind == VECTOR || kind == ARRAY; }
     bool isInt() const { return kind == INT; }
