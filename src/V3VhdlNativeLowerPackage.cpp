@@ -73,6 +73,7 @@ void Lowering::preScanIntConstants(const std::vector<Decl>& decls) {
 void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string>>& names,
                             const TypeSpec& type, const Expr* initp, FileLine* flp,
                             bool deferredOk, std::vector<RuntimeConst>* runtimeOut) {
+    m_actualTypes.clear();
     if (!initp) {
         // A package body completes the constants its specification deferred
         if (!deferredOk) flp->v3error("VHDL: constant without a value.");

@@ -500,8 +500,46 @@ bool Lowering::kindAccepts(VType::Kind formal, VType::Kind actual) {
     return false;
 }
 
+//! Record every node of an expression, so inference results survive by address. A
+//! synthesized expression is not in this set: its storage is a stack frame or a copy.
+void Lowering::collectExprNodes(const Expr& expr, std::set<const Expr*>& nodes) {
+    nodes.insert(&expr);
+    if (expr.a) collectExprNodes(*expr.a, nodes);
+    if (expr.b) collectExprNodes(*expr.b, nodes);
+    if (expr.c) collectExprNodes(*expr.c, nodes);
+    for (const ExprP& argp : expr.args) {
+        if (argp) collectExprNodes(*argp, nodes);
+    }
+    for (const std::vector<ExprP>& choices : expr.choices) {
+        for (const ExprP& choicep : choices) {
+            if (choicep) collectExprNodes(*choicep, nodes);
+        }
+    }
+}
+
 //! Types a declaration and a value present to overload resolution
 bool Lowering::actualType(const Expr& expr, VType& out) const {
+    // The outermost inference owns the results for its whole expression, so a chain or a
+    // nest of calls types each node once rather than once per node above it
+    const TypeMemo memo{*this, expr};
+    if (m_loweredNodes.count(&expr)) {
+        const auto cached = m_actualTypes.find(&expr);
+        if (cached != m_actualTypes.end()) {
+            if (!cached->second.known) return false;
+            out = cached->second.type;
+            return true;
+        }
+        ActualType entry;
+        entry.known = actualTypeUncached(expr, entry.type);
+        m_actualTypes.emplace(&expr, entry);
+        if (!entry.known) return false;
+        out = entry.type;
+        return true;
+    }
+    return actualTypeUncached(expr, out);
+}
+
+bool Lowering::actualTypeUncached(const Expr& expr, VType& out) const {
     switch (expr.kind) {
     case Expr::INT_LIT:
         out = VType{};

@@ -1666,7 +1666,49 @@ class Lowering final {
     formalSlots(const SubprogramDecl& sub);
     bool markKind(const std::string& mark, VType::Kind& out) const;
     bool actualKind(const Expr& expr, VType::Kind& out) const;
+    //! One expression's type as overload resolution sees it: whether it has one of its own
+    //! and, when it does, that type
+    struct ActualType final {
+        bool known = false;
+        VType type;
+    };
+    //! Types inferred while lowering one expression. A binary node types its whole left
+    //! operand, so without this a chain of N operators infers N(N+1)/2 nodes. The map is
+    //! empty whenever no expression is being lowered, and is dropped when one ends, since
+    //! its entries refer to nodes of that expression.
+    mutable std::map<const Expr*, ActualType> m_actualTypes;
+    //! Nodes of the expression being lowered. Only these are memoized, since a synthesized
+    //! expression lives on the stack or in a copy whose storage is reused.
+    mutable std::set<const Expr*> m_loweredNodes;
+    //! Nesting of open memos, so only the outermost one collects nodes and clears
+    mutable int m_memoDepth = 0;
+    //! Keeps the inference results of one expression's nodes alive, from the statement that
+    //! lowers it until the last nested lowering returns. A synthesized expression is only
+    //! alive while the lowering that built it runs, so it is never memoized.
+    struct TypeMemo final {
+        const Lowering& lower;
+        //! Keep the nodes of one expression while no other memo is open
+        TypeMemo(const Lowering& lowering, const Expr& expr)
+            : lower{lowering} {
+            if (lower.m_memoDepth++ == 0) lower.collectExprNodes(expr, lower.m_loweredNodes);
+        }
+        //! Keep the nodes of an expression the lowering has not reached yet
+        explicit TypeMemo(const Lowering& lowering)
+            : lower{lowering} {
+            ++lower.m_memoDepth;
+        }
+        ~TypeMemo() {
+            if (--lower.m_memoDepth == 0) {
+                lower.m_actualTypes.clear();
+                lower.m_loweredNodes.clear();
+            }
+        }
+        VL_UNCOPYABLE(TypeMemo);
+    };
+    //! Record the nodes of an expression, so its inference results can be kept by address
+    static void collectExprNodes(const Expr& expr, std::set<const Expr*>& nodes);
     bool actualType(const Expr& expr, VType& out) const;
+    bool actualTypeUncached(const Expr& expr, VType& out) const;
     bool actualTypeUnary(const Expr& expr, VType& out) const;
     bool actualTypeBinary(const Expr& expr, VType& out) const;
     bool actualTypeName(const Expr& expr, VType& out) const;

@@ -187,6 +187,7 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
 }
 
 void Lowering::importPackage(const std::string& name, const std::string& only, bool direct) {
+    m_actualTypes.clear();
     m_stdUses.insert(only.empty() ? name : name + "." + only);
     if (only.empty()) {
         if (name == "std_logic_signed") m_stdLogicSigned = true;
@@ -369,6 +370,7 @@ bool Lowering::rejectAmbiguous(FileLine* flp, const std::string& folded,
 //! `use` clauses named, and the subprograms only its body declares. A declaration of the
 //! body hides an imported homograph the caller had in scope (IEEE 1076-2008 12.4)
 void Lowering::importInlineScope(const std::string& name) {
+    m_actualTypes.clear();
     importPackage(name);
     if (!m_packagesp) return;
     const auto pkgIt = m_packagesp->packages.find(name);
@@ -1254,8 +1256,8 @@ void Lowering::emitModuleConstant(const Decl& decl) {
             AstNodeExpr* const lhsp = new AstVarRef{rc.flp, varp, VAccess::WRITE};
             AstNodeStmt* const assignp
                 = new AstAssignW{rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp)};
-            m_modp->addStmtsp(new AstAlways{rc.flp, VAlwaysKwd::CONT_ASSIGN, nullptr,
-                                            takePendingFor(assignp)});
+            m_modp->addStmtsp(
+                new AstAlways{rc.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, takePendingFor(assignp)});
         }
     }
     discardPendingStmts();
@@ -2845,6 +2847,7 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
         const ScopeSave saved = saveScope();
         const std::string savedSuffix = m_genSuffix;
         m_genSuffix = savedSuffix + "__gen" + std::to_string(++m_genSeq);
+        m_actualTypes.clear();
         m_consts[stmt.loopVar] = value;
         registerSubprograms(stmt.subprograms, -1, true);
         emitLocalDecls(stmt.decls, stmt.types, "__Vgen_");
@@ -2860,6 +2863,7 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
     if (hadConst) {
         m_consts[stmt.loopVar] = savedValue;
     } else {
+        m_actualTypes.clear();
         m_consts.erase(stmt.loopVar);
     }
 }

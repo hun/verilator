@@ -2025,6 +2025,7 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     const bool hadType = savedType != m_constTypes.end();
     const VType savedTypeValue = hadType ? savedType->second : VType{};
     if (const VType* const enump = loopEnumType(stmt)) {
+        m_actualTypes.clear();
         m_constTypes[stmt.loopVar] = *enump;
     } else {
         m_constTypes.erase(stmt.loopVar);
@@ -2035,6 +2036,7 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
         return notp;
     }();
     for (int64_t value = left;; value += up ? 1 : -1) {
+        m_actualTypes.clear();
         m_consts[stmt.loopVar] = value;
         // An exit ends every later iteration; a next only resets per iteration
         if (frame.guard) {
@@ -2053,9 +2055,11 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     if (hadConst) {
         m_consts[stmt.loopVar] = savedValue;
     } else {
+        m_actualTypes.clear();
         m_consts.erase(stmt.loopVar);
     }
     if (hadType) {
+        m_actualTypes.clear();
         m_constTypes[stmt.loopVar] = savedTypeValue;
     } else {
         m_constTypes.erase(stmt.loopVar);
@@ -2082,6 +2086,7 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
         = new AstVar{flp, VVarType::VAR, "__Vfor_" + std::to_string(++m_loopSeq), intT.dtp};
     m_modp->addStmtsp(varp);
     const ScopeSave savedScope = saveScope();
+    m_actualTypes.clear();
     m_scope.erase(stmt.loopVar);
     m_scope[stmt.loopVar] = VarInfo{varp, intT};
     // The discrete range is evaluated once, at loop entry (IEEE 1076-2008 10.10), so a

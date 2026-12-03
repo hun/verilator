@@ -351,6 +351,7 @@ Lowering::ScopeSave Lowering::saveScope() const {
 }
 
 void Lowering::restoreScope(const ScopeSave& saved) {
+    m_actualTypes.clear();
     m_scope = saved.scope;
     m_consts = saved.consts;
     m_preConsts = saved.preConsts;
@@ -393,6 +394,7 @@ void Lowering::emitProcessDecls(const Process& process, std::set<std::string>& v
             AstVar* const varp = new AstVar{decl.flp, VVarType::VAR, mangled, type.dtp};
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
+            m_actualTypes.clear();
             m_scope[name.first] = VarInfo{varp, type};
             varNames.insert(name.first);
             m_variables.insert(name.first);
@@ -417,6 +419,7 @@ void Lowering::emitProcessDecls(const Process& process, std::set<std::string>& v
 
 //! Register a declared name; a local declaration hides a name from a used package
 bool Lowering::reserveName(const std::string& folded, const std::string& spelling, FileLine* flp) {
+    m_actualTypes.clear();
     // A local declaration hides the use-visible names, and an ambiguity between them goes
     // with them (IEEE 1076-2008 12.4)
     declareName(folded);

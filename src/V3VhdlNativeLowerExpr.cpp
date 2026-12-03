@@ -692,6 +692,8 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
 
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     FileLine* const flp = expr.flp;
+    // A lowering of its own expression keeps the inferred types of that expression's nodes
+    const TypeMemo memo{*this, expr};
     switch (expr.kind) {
     case Expr::INT_LIT: return makeIntConst(flp, expr.intValue);
     case Expr::PHYS_LIT: {
@@ -4022,6 +4024,7 @@ AstNodeExpr* Lowering::sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& b
 //! An alias takes the index bounds its mark declares; the bits come from the designator.
 //! An alias with a signature renames a subprogram instead, so it is registered as one.
 void Lowering::registerAlias(const AliasDecl& alias) {
+    m_actualTypes.clear();
     if (!alias.designator) return;
     if (alias.hasSignature) {
         registerSubprogramAlias(alias);
@@ -4047,6 +4050,7 @@ void Lowering::registerAlias(const AliasDecl& alias) {
 //! that writes a subtype's name for the same type, and the call site already resolves the
 //! overload from the actuals.
 void Lowering::registerSubprogramAlias(const AliasDecl& alias) {
+    m_actualTypes.clear();
     const Expr& designator = *alias.designator;
     if (designator.kind == Expr::SELECTED && designator.a) {
         std::string pkg;

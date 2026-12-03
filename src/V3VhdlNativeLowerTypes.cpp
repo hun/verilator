@@ -964,6 +964,7 @@ AstNodeDType* Lowering::enumDType(FileLine* flp, const TypeDecl& decl, int width
 }
 
 void Lowering::registerType(const TypeDecl& decl) {
+    m_actualTypes.clear();
     FileLine* const flp = decl.flp;
     VType type;
     switch (decl.kind) {
