@@ -49,8 +49,10 @@ void Lowering::setScope(const ScopeSave& saved) {
     m_consts = saved.consts;
     m_types = saved.types;
     m_ambiguousTypes = saved.ambiguousTypes;
+    m_ambiguousObjects = saved.ambiguousObjects;
     m_ambiguousLiterals = saved.ambiguousLiterals;
     m_useImported = saved.useImported;
+    m_objectFrom = saved.objectFrom;
     m_constValues = saved.constValues;
     m_constTypes = saved.constTypes;
     m_enumConsts = saved.enumConsts;

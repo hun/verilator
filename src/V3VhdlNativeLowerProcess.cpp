@@ -337,8 +337,10 @@ Lowering::ScopeSave Lowering::saveScope() const {
     saved.preConsts = m_preConsts;
     saved.types = m_types;
     saved.ambiguousTypes = m_ambiguousTypes;
+    saved.ambiguousObjects = m_ambiguousObjects;
     saved.ambiguousLiterals = m_ambiguousLiterals;
     saved.useImported = m_useImported;
+    saved.objectFrom = m_objectFrom;
     saved.constValues = m_constValues;
     saved.constTypes = m_constTypes;
     saved.enumConsts = m_enumConsts;
@@ -354,8 +356,10 @@ void Lowering::restoreScope(const ScopeSave& saved) {
     m_preConsts = saved.preConsts;
     m_types = saved.types;
     m_ambiguousTypes = saved.ambiguousTypes;
+    m_ambiguousObjects = saved.ambiguousObjects;
     m_ambiguousLiterals = saved.ambiguousLiterals;
     m_useImported = saved.useImported;
+    m_objectFrom = saved.objectFrom;
     m_constValues = saved.constValues;
     m_constTypes = saved.constTypes;
     m_enumConsts = saved.enumConsts;

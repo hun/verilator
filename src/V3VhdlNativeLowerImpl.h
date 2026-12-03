@@ -177,8 +177,10 @@ class Lowering final {
         std::map<std::string, int64_t> preConsts;
         std::map<std::string, VType> types;  // Declared types by folded name
         std::set<std::string> ambiguousTypes;  // Type names imported from two packages
+        std::set<std::string> ambiguousObjects;  // Objects more than one use clause made visible
         std::set<std::string> ambiguousLiterals;  // Enumeration literals from two types
         std::set<std::string> useImported;  // Names a use clause made visible
+        std::map<std::string, std::string> objectFrom;  // Package each use-imported name came from
         std::map<std::string, AstConst*> constValues;  // Typed constants by folded name
         std::map<std::string, VType> constTypes;  // Type of each typed constant
         std::map<std::string, AstConst*> enumConsts;  // Enumeration literals by folded name
@@ -414,6 +416,11 @@ class Lowering final {
     // Names a `use` clause or a selected name made visible; a package does not re-export
     // them (IEEE 1076-2008 12.4)
     std::set<std::string> m_useImported;
+    // Package that made each imported object name visible, so a second package's
+    // homograph of that name is caught (IEEE 1076-2008 12.4)
+    std::map<std::string, std::string> m_objectFrom;
+    // Names more than one `use` clause made visible; a reference to one is an error
+    std::set<std::string> m_ambiguousObjects;
     std::set<std::string> m_ambiguousTypes;  // Type names imported from two packages
     std::set<std::string> m_ambiguousLiterals;  // Enumeration literals from two types
     bool m_stdLogicSigned = false;  // `use ieee.std_logic_signed.all` is in effect
@@ -778,9 +785,13 @@ class Lowering final {
     //! Whether a range attribute of the type names an object the part has not declared yet
     bool typeDeclNeedsLaterObject(const TypeDecl& decl) const;
     bool exprNeedsLaterObject(const Expr& expr) const;
-    //! Make a package visible; `only` names one declaration to import instead
-    void importPackage(const std::string& name, const std::string& only = "");
+    //! Make a package visible; `only` names one declaration to import instead. `direct`
+    //! records the import against `use` clauses, so two of them can make a name ambiguous
+    void importPackage(const std::string& name, const std::string& only = "", bool direct = false);
     void importInlineScope(const std::string& name);
+    //! True when two use clauses left this non-overloadable name not directly visible
+    //! (IEEE 1076-2008 12.4); reports the error at the reference and returns true
+    bool rejectAmbiguous(FileLine* flp, const std::string& folded, const std::string& spelling);
     //! A declaration hides a use-visible homograph and the ambiguity between such homographs
     void declareName(const std::string& folded);
     //! Record integer constants that a type declaration may depend on

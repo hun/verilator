@@ -1103,6 +1103,8 @@ void Lowering::registerEnumType(FileLine* flp, const TypeDecl& decl, VType& type
             m_ambiguousLiterals.insert(decl.literals[i].first);
         }
         m_enumConsts[decl.literals[i].first] = constp;
+        // The literal is this unit's own, so it publishes and hides a use-visible homograph
+        declareName(decl.literals[i].first);
     }
 }
 

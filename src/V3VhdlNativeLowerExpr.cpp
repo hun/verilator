@@ -125,6 +125,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
         flp->v3error("VHDL: enumeration literal '" + expr.spelling + "' is ambiguous.");
         return nullptr;
     }
+    if (rejectAmbiguous(flp, expr.text, expr.spelling)) return nullptr;
     const auto constIt = m_consts.find(expr.text);
     if (constIt != m_consts.end()) return makeNamedConst(flp, expr.text, constIt->second);
     const auto preIt = m_preConsts.find(expr.text);
@@ -2880,7 +2881,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             flp->v3error("VHDL: enumeration literal '" + expr.spelling + "' is ambiguous.");
             return nullptr;
         }
-            const auto valueIt = m_constValues.find(expr.text);
+        if (rejectAmbiguous(flp, expr.text, expr.spelling)) return nullptr;
+        const auto valueIt = m_constValues.find(expr.text);
         if (valueIt != m_constValues.end() || m_enumConsts.count(expr.text)) {
             if (write) {
                 flp->v3error("VHDL: cannot assign to constant '" + expr.spelling + "'.");

@@ -186,7 +186,7 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
     return ok;
 }
 
-void Lowering::importPackage(const std::string& name, const std::string& only) {
+void Lowering::importPackage(const std::string& name, const std::string& only, bool direct) {
     m_stdUses.insert(only.empty() ? name : name + "." + only);
     if (only.empty()) {
         if (name == "std_logic_signed") m_stdLogicSigned = true;
@@ -204,17 +204,32 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
     // The body imports its own specification, which is no use clause: those names are its
     // own and it publishes them as the specification already did
     const bool ownSpec = !m_unitName.empty() && name == m_unitName;
-    // A name a package fills from another package is not part of what it publishes, so
-    // it is recorded as use-imported (IEEE 1076-2008 12.4)
-    const auto noteImport = [&](const std::string& key, bool inserted) {
-        if (ownSpec || !inserted) return;
-        m_useImported.insert(key);
+    // Two use clauses that make one name visible leave it not directly visible, so a
+    // reference to it is an error (IEEE 1076-2008 12.4). Only a `use` clause counts: a
+    // name imported to resolve a selected name is not directly visible there. A name the
+    // unit declares itself wins and is not recorded, so it neither becomes ambiguous nor
+    // keeps a package from publishing a name it declares. A type already has its own
+    // ambiguity check, so the last argument marks one to skip the object check.
+    const auto noteImport = [&](const std::string& key, bool inserted, bool isType) {
+        if (ownSpec) return;
+        if (inserted) {
+            m_useImported.insert(key);
+        } else if (!m_useImported.count(key)) {
+            return;  // A local declaration, or a name that was already there
+        }
+        if (isType || !direct) return;
+        const auto fromIt = m_objectFrom.find(key);
+        if (fromIt == m_objectFrom.end()) {
+            if (inserted) m_objectFrom.emplace(key, name);
+        } else if (fromIt->second != name) {
+            m_ambiguousObjects.insert(key);
+        }
     };
     for (const auto& alias : info.aliases) {
         if (!wants(alias.first)) continue;
         if (m_aliases.count(alias.first)) continue;
         m_aliases[alias.first] = alias.second;
-        noteImport(alias.first, true);
+        noteImport(alias.first, true, false);
     }
 
     for (const auto& type : info.types) {
@@ -235,22 +250,22 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
         }
         m_types[type.first] = type.second;
         m_imported.insert(type.first);
-        noteImport(type.first, true);
+        noteImport(type.first, true, true);
     }
     for (const auto& constant : info.consts) {
         if (!wants(constant.first)) continue;
         if (m_consts.count(constant.first) || m_constValues.count(constant.first)) {
-            noteImport(constant.first, false);
+            noteImport(constant.first, false, false);
             continue;
         }
         m_consts[constant.first] = constant.second;
         m_imported.insert(constant.first);
-        noteImport(constant.first, true);
+        noteImport(constant.first, true, false);
     }
     for (const auto& signal : info.signals) {
         if (!wants(signal.first)) continue;
         if (m_scope.count(signal.first)) {
-            noteImport(signal.first, false);
+            noteImport(signal.first, false, false);
             continue;
         }
         m_scope[signal.first] = VarInfo{signal.second.varp, signal.second.type};
@@ -258,18 +273,18 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
             m_designp->unresolvedSignals.insert(signal.second.varp);
         }
         m_imported.insert(signal.first);
-        noteImport(signal.first, true);
+        noteImport(signal.first, true, false);
     }
     for (const auto& value : info.constValues) {
         if (!wants(value.first)) continue;
         if (m_consts.count(value.first) || m_constValues.count(value.first)) {
-            noteImport(value.first, false);
+            noteImport(value.first, false, false);
             continue;
         }
         m_ownedConsts.push_back(std::unique_ptr<AstConst>(value.second->cloneTree(false)));
         m_constValues[value.first] = m_ownedConsts.back().get();
         m_imported.insert(value.first);
-        noteImport(value.first, true);
+        noteImport(value.first, true, false);
     }
     for (const auto& type : info.constTypes) {
         if (!wants(type.first)) continue;
@@ -279,12 +294,12 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
     for (const auto& realConst : info.realConsts) {
         if (!wants(realConst.first)) continue;
         if (m_realConsts.count(realConst.first)) {
-            noteImport(realConst.first, false);
+            noteImport(realConst.first, false, false);
             continue;
         }
         m_realConsts[realConst.first] = realConst.second;
         m_imported.insert(realConst.first);
-        noteImport(realConst.first, true);
+        noteImport(realConst.first, true, false);
     }
     if (only.empty()) {
         m_ambiguousLiterals.insert(info.ambiguousLiterals.begin(), info.ambiguousLiterals.end());
@@ -305,12 +320,12 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
     for (const auto& component : info.components) {
         if (!wants(component.first)) continue;
         if (m_components.count(component.first)) {  // A local declaration wins
-            noteImport(component.first, false);
+            noteImport(component.first, false, false);
             continue;
         }
         m_components[component.first] = component.second;
         m_imported.insert(component.first);
-        noteImport(component.first, true);
+        noteImport(component.first, true, false);
     }
     for (const SubprogramDecl* const subp : info.subprograms) {
         if (!wants(subp->name)) continue;
@@ -338,6 +353,16 @@ void Lowering::importPackage(const std::string& name, const std::string& only) {
 
 void Lowering::declareName(const std::string& folded) {
     m_useImported.erase(folded);
+    m_objectFrom.erase(folded);
+    m_ambiguousObjects.erase(folded);
+}
+
+bool Lowering::rejectAmbiguous(FileLine* flp, const std::string& folded,
+                               const std::string& spelling) {
+    if (!m_ambiguousObjects.count(folded)) return false;
+    flp->v3error("VHDL: '" + spelling
+                 + "' is made visible by more than one use clause (IEEE 1076-2008 12.4).");
+    return true;
 }
 
 //! Everything a package's body sees when it is inlined: the interface, the packages its
@@ -572,6 +597,8 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_ownedConsts.clear();
     m_imported.clear();
     m_useImported.clear();
+    m_objectFrom.clear();
+    m_ambiguousObjects.clear();
     m_ambiguousTypes.clear();
     m_arrayDtypes.clear();
     m_exprTypes.clear();
@@ -588,7 +615,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     // The packages named by the unit's `use` clauses are visible here as well, as they
     // are in an entity or an architecture. What the package declares itself wins: those
     // registrations overwrite, and `importPackage` never replaces a name it finds.
-    for (const auto& use : pkg.uses) importPackage(use.pkg, use.decl);
+    for (const auto& use : pkg.uses) importPackage(use.pkg, use.decl, true);
     // A body is nested in its specification, so what the specification declares, and what
     // its `use` clauses made visible to it, is visible in the body too. The specification
     // is always published first: lowerPackages runs a pass over the specifications before
@@ -600,10 +627,11 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
         const auto specIt = m_packagesp->packages.find(pubName);
         if (specIt != m_packagesp->packages.end()) {
             for (const auto& use : specIt->second.uses) {
-                importPackage(use.first, use.second);
+                importPackage(use.first, use.second, true);
             }
         }
-    }    // A generic package is emitted once per instance, with its generics already bound
+    }
+    // A generic package is emitted once per instance, with its generics already bound
     if (bindingsp) registerGenerics(pkg.generics, bindingsp, false);
     // Integer constants are folded first so a type range (a record element, an array
     // bound, an integer subtype) that names one resolves during type registration,
@@ -667,8 +695,10 @@ bool Lowering::emitPrelude(const EntityUnit& entity, const Architecture& arch,
                            const GenericBindings* bindingsp) {
     m_subprograms.clear();  // Packages published these only through importPackage
     m_components.clear();
-    for (const auto& use : entity.uses) importPackage(use.pkg, use.decl);
-    for (const auto& use : arch.uses) importPackage(use.pkg, use.decl);
+    m_objectFrom.clear();
+    m_ambiguousObjects.clear();
+    for (const auto& use : entity.uses) importPackage(use.pkg, use.decl, true);
+    for (const auto& use : arch.uses) importPackage(use.pkg, use.decl, true);
 
     // A type's range may call a pure function, so make the subprograms visible
     // before registering any type
@@ -1264,6 +1294,8 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     m_constTypes.clear();
     m_enumConsts.clear();
     m_ambiguousLiterals.clear();
+    m_ambiguousObjects.clear();
+    m_objectFrom.clear();
     m_useImported.clear();
     m_ownedConsts.clear();
     m_types.clear();
