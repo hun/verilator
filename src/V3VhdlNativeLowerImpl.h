@@ -114,13 +114,13 @@ struct GenericBinding final {
 };
 using GenericBindings = std::map<std::string, GenericBinding>;
 
-//! Map with O(1) copies: a scope snapshot shares the table until one side writes
+//! Map with O(1) copies: a scope snapshot shares the table until one side writes. Reads go
+//! through a const view, so a lookup never copies a table a snapshot still shares
 template <typename Value>
 class CowMap final {
     using Map = std::unordered_map<std::string, Value>;
 
 public:
-    using iterator = typename Map::iterator;
     using const_iterator = typename Map::const_iterator;
 
     CowMap()
@@ -130,10 +130,6 @@ public:
     CowMap(CowMap&&) = default;
     CowMap& operator=(CowMap&&) = default;
 
-    iterator find(const std::string& key) {
-        detach();
-        return m_mapp->find(key);
-    }
     const_iterator find(const std::string& key) const { return m_mapp->find(key); }
     size_t count(const std::string& key) const { return m_mapp->count(key); }
     Value& operator[](const std::string& key) {
@@ -150,14 +146,6 @@ public:
     }
     bool empty() const { return m_mapp->empty(); }
     size_t size() const { return m_mapp->size(); }
-    iterator begin() {
-        detach();
-        return m_mapp->begin();
-    }
-    iterator end() {
-        detach();
-        return m_mapp->end();
-    }
     const_iterator begin() const { return m_mapp->begin(); }
     const_iterator end() const { return m_mapp->end(); }
 
