@@ -1224,8 +1224,7 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
     // std_logic_signed and std_logic_unsigned compare two std_logic_vectors as numbers, so
     // vectors of different lengths are compared by value, not element by element
     if (isSignedLogicVector(lt)
-        || (m_stdLogicUnsigned && lt.isPredefinedVector() && lt.kwd == VBasicDTypeKwd::LOGIC
-            && rt.isPredefinedVector() && rt.kwd == VBasicDTypeKwd::LOGIC
+        || (isUnsignedLogicVector(lt) && rt.isPredefinedVector() && rt.kwd == VBasicDTypeKwd::LOGIC
             && lt.width != rt.width)) {
         const bool sign = isSignedLogicVector(lt);
         const VType widenType
@@ -1830,7 +1829,7 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     // IEEE 1076-2008 9.2.5: the predefined + and - are for numeric types only, so a
     // std_logic_vector needs one of the packages that declare them
     if (lt.kwd == VBasicDTypeKwd::LOGIC && lt.signing == VSigning::NOSIGN && !m_stdLogicArith
-        && !m_stdLogicSigned && !m_stdLogicUnsigned) {
+        && !m_stdLogicSigned && !isUnsignedLogicVector(lt)) {
         flp->v3error("VHDL: arithmetic on std_logic_vector needs a package that defines it "
                      "(IEEE 1076-2008 9.2.5).");
         lp->deleteTree();
@@ -2363,13 +2362,30 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
                          VSigning::NOSIGN, valueType.width);
         return resizeExpr(valuep, target, flp);
     }
-    if (fn == "to_stdlogicvector" || fn == "to_stdulogicvector" || fn == "to_bitvector") {
+    // numeric_std_unsigned's To_SLV and To_SULV are aliases of To_StdLogicVector and
+    // To_StdULogicVector (IEEE 1076.3)
+    if (fn == "to_stdlogicvector" || fn == "to_stdulogicvector" || fn == "to_bitvector"
+        || fn == "to_slv" || fn == "to_sulv") {
+        const bool toLogic = fn != "to_bitvector";
+        if (argsp.size() == 2) {
+            // `to_stdlogicvector(arg, size)`: an integer to a vector of that length
+            int64_t size = 0;
+            if (!staticIntFold(argsp[1], size) || size <= 0 || size > MAX_FOLD_WIDTH) {
+                unsupportedError(flp, "non-static or invalid width of '" + fn + "'");
+                return nullptr;
+            }
+            AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
+            if (!valuep) return nullptr;
+            const VType target
+                = vectorType(flp, toLogic ? VBasicDTypeKwd::LOGIC : VBasicDTypeKwd::BIT,
+                             VSigning::NOSIGN, static_cast<int>(size));
+            return resizeExpr(valuep, target, flp);
+        }
         AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
         if (!valuep) return nullptr;
         const VType valueType = typeOfDType(valuep->dtypep());
-        const VType target
-            = vectorType(flp, fn == "to_bitvector" ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC,
-                         VSigning::NOSIGN, valueType.width);
+        const VType target = vectorType(flp, toLogic ? VBasicDTypeKwd::LOGIC : VBasicDTypeKwd::BIT,
+                                        VSigning::NOSIGN, valueType.width);
         return resizeExpr(valuep, target, flp);
     }
     unsupportedError(flp, "function '" + fn + "'");
@@ -2780,10 +2796,13 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
     }
     if (name == "to_integer") {
         // numeric_std declares to_integer only for unsigned and signed (IEEE 1076-2008
-        // 16.8.5); an integer or a std_logic_vector operand is not a conversion
-        if (!valueType.isVector()
-            || (valueType.signing != VSigning::UNSIGNED
-                && valueType.signing != VSigning::SIGNED)) {
+        // 16.8.5); numeric_std_unsigned also declares it for a std_logic_vector, which
+        // it reads as an unsigned number (IEEE 1076.3)
+        const bool unsignedLogic = isUnsignedLogicVector(valueType);
+        if (!unsignedLogic
+            && (!valueType.isVector()
+                || (valueType.signing != VSigning::UNSIGNED
+                    && valueType.signing != VSigning::SIGNED))) {
             flp->v3error("VHDL: to_integer operand is not unsigned or signed.");
             valuep->deleteTree();
             return nullptr;

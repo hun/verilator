@@ -703,6 +703,12 @@ class Lowering final {
         return m_stdLogicSigned && !m_stdLogicUnsigned && type.isPredefinedVector()
                && type.kwd == VBasicDTypeKwd::LOGIC;
     }
+    //! A std_logic_vector that std_logic_unsigned or numeric_std_unsigned makes an
+    //! unsigned number in the arithmetic and relational operators
+    bool isUnsignedLogicVector(const VType& type) const {
+        return (m_stdLogicUnsigned || m_numericStdUnsigned) && type.isPredefinedVector()
+               && type.kwd == VBasicDTypeKwd::LOGIC;
+    }
     //! Like resizeExpr, but widening copies the sign bit whatever the operand's type
     AstNodeExpr* signExtendExpr(AstNodeExpr* exprp, const VType& to, FileLine* flp) const {
         if (exprp->width() >= to.width) return resizeExpr(exprp, to, flp);
@@ -1206,6 +1212,8 @@ class Lowering final {
                                             "conv_signed",
                                             "to_stdlogicvector",
                                             "to_stdulogicvector",
+                                            "to_slv",
+                                            "to_sulv",
                                             "to_bitvector",
                                             "to_stdulogic",
                                             "to_bit"};

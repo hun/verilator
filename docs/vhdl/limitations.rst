@@ -289,7 +289,10 @@ Known limitations
   diagnostics are still imprecise.
 - ``std_logic_signed`` and ``std_logic_unsigned`` treat a ``std_logic_vector`` as a
   number in ``+``, ``-``, ``*``, unary ``-``, ``abs`` and the comparisons, and ``+`` and
-  ``-`` also take a ``std_logic``.
+  ``-`` also take a ``std_logic``. ``numeric_std_unsigned`` does the same for
+  ``+``, ``-`` and the comparisons, and its ``to_integer``, ``to_stdlogicvector``,
+  ``to_stdulogicvector`` and their ``to_slv``/``to_sulv`` aliases take a
+  ``std_logic_vector`` or a natural.
 - PSL directives are skipped rather than checked.
 - Visibility is enforced for the types of the IEEE packages only. The
   subprograms of those packages are not checked, so ``to_integer`` is
