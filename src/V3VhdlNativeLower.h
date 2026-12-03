@@ -130,7 +130,8 @@ struct Design final {
     // Unit names with conflicting multiples; no literal can name them
     std::unordered_set<std::string> ambiguousUnits;
     int specSeq = 0;  // Disambiguates the specialized module names
-    int specDepth = 0;  // Generic specialization recursion depth
+    // Specializations of one entity active on the lowering stack, by folded entity name
+    std::unordered_map<std::string, int> specActive;
 };
 
 //! Whether a successful specialization of this entity exists. withPorts restricts the

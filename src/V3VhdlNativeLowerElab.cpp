@@ -1556,11 +1556,15 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
         m_instanceBindings = std::move(bindings);
         return cachedp;  // Null when an earlier specialization of this key failed
     }
-    if (++m_designp->specDepth > 32) {
+    // Only a statement that keeps lowering the same entity without bound recurses; a chain
+    // of distinct entities nests with a different binding each level (IEEE 1076-2008 5.2.2.1)
+    int& active = m_designp->specActive[entity.name];
+    if (active >= 32) {
         unsupportedError(flp, "generic binding recursion that does not terminate");
         freeGenericBindings(bindings);
         return nullptr;
     }
+    ++active;
     AstModule* const specp
         = new AstModule{entity.flp, entity.name + "__Vspec" + std::to_string(++m_designp->specSeq),
                         entity.libname};
@@ -1569,7 +1573,7 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     Lowering child{m_rootp, m_packagesp, m_modulesp, m_designp};
     const bool ok = child.emit(entity, *archp, specp, bindings.empty() ? nullptr : &bindings,
                                portBounds.empty() ? nullptr : &portBounds);
-    --m_designp->specDepth;
+    --active;
     // The port map of this instance still lowers its defaults: keep the bindings
     m_instanceBindings = std::move(bindings);
     cache[key] = ok ? specp : nullptr;
