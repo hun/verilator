@@ -601,6 +601,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_ambiguousObjects.clear();
     m_ambiguousTypes.clear();
     m_arrayDtypes.clear();
+    m_enumDtypes.clear();
     m_exprTypes.clear();
     m_stdLogicSigned = false;
     m_stdLogicUnsigned = false;
@@ -811,8 +812,9 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
         if (boundsp && boundsp->isRecord) {
             // An unconstrained record port: each element's range comes from the actual
             if (!resolveType(port.type, type) || type.kind != VType::RECORD) continue;
+            std::vector<VField>& fields = type.fields.mutate();
             for (size_t i = 0; i < boundsp->memberNames.size(); ++i) {
-                for (VField& field : type.fields) {
+                for (VField& field : fields) {
                     if (field.name != boundsp->memberNames[i]) continue;
                     setRecordField(entity.flp, field, boundsp->memberLeft[i],
                                    boundsp->memberRight[i], boundsp->memberAscending[i]);
@@ -1886,12 +1888,7 @@ bool Lowering::deriveRecordBounds(const EntityUnit& entity, const Concurrent& co
     std::vector<bool> ascendings(fieldCount);
     std::vector<bool> have(fieldCount, false);
     std::vector<bool> seen(fieldCount, false);
-    const auto fieldIndex = [&](const std::string& name) {
-        for (size_t i = 0; i < fieldCount; ++i) {
-            if (baseType.fields[i].name == name) return static_cast<int>(i);
-        }
-        return -1;
-    };
+    const auto fieldIndex = [&](const std::string& name) { return baseType.indexOf(name); };
     const auto actualTypeOf = [&](const Expr& actual, VType& type) {
         if (typeOfDesignator(actual, type)) return true;
         AstNodeExpr* const valuep = lowerExpr(actual, nullptr);
@@ -2222,9 +2219,8 @@ VType Lowering::instanceRecordPortType(const EntityUnit* entityp, const AstVar* 
 }
 
 const VField* Lowering::findRecordField(const VType& rec, const std::string& member) {
-    for (const VField& field : rec.fields)
-        if (field.name == member) return &field;
-    return nullptr;
+    const int position = rec.indexOf(member);
+    return position < 0 ? nullptr : &rec.fields[static_cast<std::size_t>(position)];
 }
 
 //! An unassociated or `open` input takes its declared default; anything else
@@ -2560,8 +2556,9 @@ bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t por
     if (boundsIt != ctx.portBounds.end() && boundsIt->second.isRecord
         && recPortType.kind == VType::RECORD) {
         const PortBounds& bounds = boundsIt->second;
+        std::vector<VField>& fields = recPortType.fields.mutate();
         for (size_t i = 0; i < bounds.memberNames.size(); ++i) {
-            for (VField& field : recPortType.fields) {
+            for (VField& field : fields) {
                 if (field.name != bounds.memberNames[i]) continue;
                 setRecordField(flp, field, bounds.memberLeft[i], bounds.memberRight[i],
                                bounds.memberAscending[i]);

@@ -1095,9 +1095,7 @@ bool Lowering::valueConforms(const VType& target, const Expr& value, const char*
     // A bare enumeration literal is typed by the target. Reject one that the target
     // type does not declare; a shared literal name stays a valid choice (IEEE 1076-2008
     // 12.5)
-    if (target.kind == VType::ENUM && value.kind == Expr::NAME
-        && std::find(target.literals.begin(), target.literals.end(), value.text)
-               == target.literals.end()) {
+    if (target.kind == VType::ENUM && value.kind == Expr::NAME && !target.declares(value.text)) {
         value.flp->v3error(std::string{"VHDL: "} + what
                            + " uses an enumeration literal of another type.");
         return false;

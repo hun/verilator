@@ -111,12 +111,10 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
     // An expected enumeration type picks its own literal, even when another visible
     // enumeration declares the same name (IEEE 1076-2008 12.5)
     if (contextp && contextp->kind == VType::ENUM) {
-        for (size_t i = 0; i < contextp->literals.size(); ++i) {
-            if (VString::downcase(contextp->literals[i]) != VString::downcase(expr.text)) {
-                continue;
-            }
-            AstConst* const constp
-                = new AstConst{flp, V3Number{flp, contextp->width, static_cast<uint32_t>(i)}};
+        const int position = contextp->indexOf(expr.text);
+        if (position >= 0) {
+            AstConst* const constp = new AstConst{
+                flp, V3Number{flp, contextp->width, static_cast<uint32_t>(position)}};
             constp->dtypep(contextp->dtp);
             return constp;
         }
@@ -2968,16 +2966,17 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             unsupportedError(flp, "record element as an assignment target");
             return nullptr;
         }
-        for (const VField& field : prefixType.fields) {
-            if (field.name != expr.text) continue;
-            AstNodeExpr* const basep = lowerDesignator(*expr.a, write);
-            if (!basep) return nullptr;
-            AstSel* const selp = new AstSel{flp, basep, field.offset, field.width};
-            selp->dtypep(field.type->dtp);
-            return selp;
+        const int position = prefixType.indexOf(expr.text);
+        if (position < 0) {
+            flp->v3error("VHDL: record has no element '" + expr.spelling + "'.");
+            return nullptr;
         }
-        flp->v3error("VHDL: record has no element '" + expr.spelling + "'.");
-        return nullptr;
+        const VField& field = prefixType.fields[static_cast<std::size_t>(position)];
+        AstNodeExpr* const basep = lowerDesignator(*expr.a, write);
+        if (!basep) return nullptr;
+        AstSel* const selp = new AstSel{flp, basep, field.offset, field.width};
+        selp->dtypep(field.type->dtp);
+        return selp;
     }
     unsupportedError(flp, "expression as an assignment target");
     return nullptr;
@@ -3450,12 +3449,10 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
         VType prefixType;
         if (!expr.a || !typeOfDesignator(*expr.a, prefixType)) return false;
         if (prefixType.kind != VType::RECORD) return false;
-        for (const VField& field : prefixType.fields) {
-            if (field.name != expr.text) continue;
-            out = *field.type;
-            return true;
-        }
-        return false;
+        const int position = prefixType.indexOf(expr.text);
+        if (position < 0) return false;
+        out = *prefixType.fields[static_cast<std::size_t>(position)].type;
+        return true;
     }
     case Expr::INDEX:
     case Expr::SLICE: {
@@ -4135,20 +4132,21 @@ AstNodeExpr* Lowering::lowerSelectedExpr(const Expr& expr) {
         unsupportedError(flp, "selected name '" + expr.spelling + "'");
         return nullptr;
     }
-    for (const VField& field : prefixType.fields) {
-        if (field.name != expr.text) continue;
-        AstNodeExpr* const basep = lowerExpr(*expr.a, nullptr);
-        if (!basep) return nullptr;
-        if (!field.type->dtp) {
-            unsupportedError(flp, "record element of an unconstrained array type");
-            basep->deleteTree();
-            return nullptr;
-        }
-        AstSel* const selp = new AstSel{flp, basep, field.offset, field.width};
-        return packedElementValue(flp, selp, *field.type);
+    const int position = prefixType.indexOf(expr.text);
+    if (position < 0) {
+        flp->v3error("VHDL: record has no element '" + expr.spelling + "'.");
+        return nullptr;
     }
-    flp->v3error("VHDL: record has no element '" + expr.spelling + "'.");
-    return nullptr;
+    const VField& field = prefixType.fields[static_cast<std::size_t>(position)];
+    AstNodeExpr* const basep = lowerExpr(*expr.a, nullptr);
+    if (!basep) return nullptr;
+    if (!field.type->dtp) {
+        unsupportedError(flp, "record element of an unconstrained array type");
+        basep->deleteTree();
+        return nullptr;
+    }
+    AstSel* const selp = new AstSel{flp, basep, field.offset, field.width};
+    return packedElementValue(flp, selp, *field.type);
 }
 
 //! Value of a lowered expression that has no run-time input, or null when one operand is
@@ -4431,16 +4429,15 @@ bool Lowering::collectRecordAggregateSegments(FileLine* flp, const Expr& expr, c
                                  "(IEEE 1076-2008 9.3.3.2).");
                     return false;
                 }
-                const auto fieldIt = std::find_if(
-                    type.fields.begin(), type.fields.end(),
-                    [&](const VField& field) { return field.name == choicep->text; });
-                if (fieldIt == type.fields.end()) {
+                const int position = type.indexOf(choicep->text);
+                if (position < 0) {
                     flp->v3error("VHDL: record has no element '" + choicep->spelling + "'.");
                     return false;
                 }
+                const VField& field = type.fields[static_cast<std::size_t>(position)];
                 AggregateSegment segment;
-                segment.offset = fieldIt->offset;
-                segment.width = fieldIt->width;
+                segment.offset = field.offset;
+                segment.width = field.width;
                 segment.exprp = expr.args[i].get();
                 segments.push_back(segment);
             }

@@ -1094,7 +1094,9 @@ void Lowering::registerEnumType(FileLine* flp, const TypeDecl& decl, VType& type
     type.right = static_cast<int>(decl.literals.size()) - 1;
     type.ascending = true;
     type.dtp = enumDType(flp, decl, width);
-    for (const auto& literal : decl.literals) type.literals.push_back(literal.first);
+    std::vector<std::string> literals;
+    for (const auto& literal : decl.literals) literals.push_back(literal.first);
+    type.literals.assign(std::move(literals));
     for (size_t i = 0; i < decl.literals.size(); ++i) {
         AstConst* const constp = new AstConst{flp, V3Number{flp, width, static_cast<uint32_t>(i)}};
         constp->dtypep(type.dtp);
@@ -1301,7 +1303,7 @@ bool Lowering::registerRecordType(const TypeDecl& decl, VType& type) {
     type.width = total;
     type.kwd = kwd;
     type.signing = VSigning::NOSIGN;
-    type.fields = std::move(fields);
+    type.fields.assign(std::move(fields));
     // An unconstrained record (no fixed width) has no packed dtype until constrained
     type.dtp = total > 0 ? findVectorWidth(flp, kwd, VSigning::NOSIGN, total)
                          : findBasic(flp, kwd == VBasicDTypeKwd::BIT ? VBasicDTypeKwd::BIT
@@ -1558,9 +1560,8 @@ const VType* Lowering::loopEnumType(const Stmt& loop) const {
     }
     if (m_ambiguousLiterals.count(namep->text) || !m_enumConsts.count(namep->text)) return nullptr;
     for (const auto& type : m_types) {
-        if (type.second.kind != VType::ENUM) continue;
-        for (const std::string& literal : type.second.literals) {
-            if (literal == namep->text) return &type.second;
+        if (type.second.kind == VType::ENUM && type.second.declares(namep->text)) {
+            return &type.second;
         }
     }
     return nullptr;
@@ -1742,10 +1743,11 @@ void Lowering::setRecordField(FileLine* flp, VField& field, int left, int right,
 
 //! Recompute a record's total width, MSB-first element offsets and packed dtype
 void Lowering::finalizeRecordFields(FileLine* flp, VType& rec) {
+    std::vector<VField>& fields = rec.fields.mutate();
     int total = 0;
-    for (VField& f : rec.fields) total += f.width;
+    for (const VField& f : fields) total += f.width;
     int offset = total;
-    for (VField& f : rec.fields) {
+    for (VField& f : fields) {
         offset -= f.width;
         f.offset = offset;
     }
@@ -1872,9 +1874,10 @@ bool Lowering::applyMemberConstraints(const TypeSpec& spec, VType& out) {
         unsupportedError(flp, "constraint on a type that is not a record");
         return false;
     }
+    std::vector<VField>& outFields = out.fields.mutate();
     for (const TypeSpec::MemberConstraint& member : spec.memberConstraints) {
         VField* fieldp = nullptr;
-        for (VField& f : out.fields) {
+        for (VField& f : outFields) {
             if (f.name == member.name) fieldp = &f;
         }
         if (!fieldp) {

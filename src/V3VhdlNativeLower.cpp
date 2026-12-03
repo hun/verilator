@@ -125,11 +125,7 @@ bool charLiteralFits(const VType& target, char ch) {
     }
     if (target.kind == VType::LOGIC) return target.typeName != "boolean";
     if (target.kind == VType::BIT) return true;
-    if (target.kind == VType::ENUM) {
-        const std::string key = std::string{"'"} + ch + "'";
-        return std::find(target.literals.begin(), target.literals.end(), key)
-               != target.literals.end();
-    }
+    if (target.kind == VType::ENUM) return target.declares(std::string{"'"} + ch + "'");
     // A character is modelled as its eight-bit code
     return target.isVector() && target.width == 8 && target.typeName == "character";
 }
