@@ -187,7 +187,8 @@ public:
         m_erased.clear();
         return snap;
     }
-    //! Visit every entry in force, in key order
+    //! Visit every entry in force, in key order. `fn` must not keep a reference to an
+    //! entry: the merged view it walks is a temporary.
     template <typename Fn>
     void forEach(Fn fn) const {
         const Map merged = materialize();
@@ -1964,7 +1965,7 @@ class Lowering final {
                                AstNodeStmt*& prologsp, bool lvalueFormals, bool concurrent);
     AstNodeExpr* lowerFunctionCall(const Expr& call, const VType* contextp,
                                    const SubprogramDecl* forcedp = nullptr);
-    const SubprogramRef* visibleRef(const SubprogramDecl* declp) const;
+    bool visibleRef(const SubprogramDecl* declp, SubprogramRef& out) const;
     bool bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env);
     void noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep);
     AstNodeExpr* adoptCallResultType(AstNodeExpr* resultp, const SubprogramDecl& subp,

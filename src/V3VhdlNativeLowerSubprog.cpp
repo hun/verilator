@@ -2106,16 +2106,18 @@ AstNodeExpr* Lowering::evalFileInit(const SubprogramDecl& subp, const Expr& call
     return makeBitsConst(call.flp, retType.dtp, result.bits);
 }
 
-//! The visible reference to a subprogram declaration, or nullptr if it is hidden
-const Lowering::SubprogramRef* Lowering::visibleRef(const SubprogramDecl* declp) const {
-    // The refs live in the table's layers, which outlive the call
-    const SubprogramRef* foundp = nullptr;
+//! Fill `out` with the visible reference to a subprogram declaration; false if it is
+//! hidden. The reference is copied out: forEach walks a temporary merged view.
+bool Lowering::visibleRef(const SubprogramDecl* declp, SubprogramRef& out) const {
+    bool found = false;
     m_subprograms.forEach([&](const auto& entry) {
         for (const SubprogramRef& ref : entry.second) {
-            if (ref.declp == declp && !foundp) foundp = &ref;
+            if (found || ref.declp != declp) continue;
+            out = ref;
+            found = true;
         }
     });
-    return foundp;
+    return found;
 }
 
 //! Bind an inlined function's aliases, local types and local variables into its
@@ -2393,13 +2395,15 @@ void Lowering::holdLargeActuals(const SubprogramDecl& subp, InlineEnv& env) {
 
 AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp,
                                          const SubprogramDecl* forcedp) {
+    SubprogramRef forcedRef;
     const SubprogramRef* refp = nullptr;
     const SubprogramDecl* subp = nullptr;
     if (forcedp) {
         subp = forcedp;
         // The forced declaration came from visibleSubprograms, which reads the same table
-        refp = visibleRef(forcedp);
-        UASSERT(refp, "Forced operator declaration is not visible");
+        UASSERT_OBJ(visibleRef(forcedp, forcedRef), call.flp,
+                    "Forced operator declaration is not visible");
+        refp = &forcedRef;
     } else {
         subp = resolveCall(call, true, &refp, contextp);
         if (!subp) return nullptr;  // resolveCall reported why
