@@ -335,6 +335,9 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, AstNodeDType
             for (int64_t value = left;; value += step) {
                 AstNodeExpr* const exprp = makeVectorConst(choicep->flp, choiceType, value);
                 AstConst* const constp = VN_CAST(exprp, Const);
+                // A signed choice type reads each expanded value back as signed, as a
+                // folded choice does; otherwise a negative value covers no subtype value
+                constp->num().isSigned(constp->dtypep()->isSigned());
                 cops.push_back(constp);
                 if (value == right) break;
             }
