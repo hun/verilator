@@ -321,3 +321,12 @@ Known limitations
   ``always @(x) s <= ...`` plus one ``initial s <= ...`` per signal, so it is
   a middle-end issue.
 - Large memories and some whole-core elaborations can exhaust memory.
+- Two costs belong to passes after lowering and affect SystemVerilog as well:
+  verilation time grows with the square of the number of combinational processes,
+  because each is also lowered as a time-zero initial block holding a nonblocking
+  assignment and `V3Delayed` is quadratic in such blocks; and it grows with the
+  square of the number of arms in one `case` statement or of `elsif` alternatives
+  in one chain, in `V3Const` and `V3Case`. Both are reproducible from
+  SystemVerilog with the same shapes. A VHDL process reads the signal values
+  before its own assignments in the same activation, so a combinational process
+  cannot be emitted as `always @*`, which would make those assignments blocking.
