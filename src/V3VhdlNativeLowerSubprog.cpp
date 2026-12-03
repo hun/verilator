@@ -1525,9 +1525,11 @@ AstNodeExpr* Lowering::inlineBinding(FileLine* flp, const std::string& name, boo
     }
     AstNodeExpr* const clonep = binding.exprp->cloneTree(false);
     if (binding.lvalue) {
-        clonep->foreach([write](AstVarRef* const refp) {
+        // Only the designated object is read or written; an index or slice expression
+        // inside the designator is read whichever way the designator goes
+        if (AstVarRef* const refp = VN_CAST(clonep->baseFromp(true), VarRef)) {
             refp->access(write ? VAccess::WRITE : VAccess::READ);
-        });
+        }
     }
     return clonep;
 }
