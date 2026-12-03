@@ -1825,23 +1825,38 @@ void Lowering::completeRecordType(TypeSpec& spec, const Expr& init) {
         if (!fieldp || !fieldp->type || fieldp->type->width != 0) continue;
         const Expr& value = *init.args[i];
         int elements = 0;
+        int left = 0;
+        int right = 0;
+        bool ascending = false;
         if (value.kind == Expr::BITS_LIT) {
             // A bit-string literal spells one character per element, whether the member's
             // elements are bits or characters
             elements = static_cast<int>(value.bits.size());
+            left = elements - 1;
+            right = 0;
         } else if (value.kind == Expr::STRING_LIT) {
             elements = static_cast<int>(value.spelling.size());
+            left = elements - 1;
+            right = 0;
+        } else {
+            // An expression of the member's type gives its own bounds
+            VType valueType;
+            if (!actualType(value, valueType) || !valueType.isVector()) continue;
+            elements = valueType.length();
+            left = valueType.left;
+            right = valueType.right;
+            ascending = valueType.ascending;
         }
         if (elements <= 0) continue;
         TypeSpec::MemberConstraint member;
         member.name = fieldName;
-        member.ascending = false;  // A value's range runs downwards, as a literal's does
+        member.ascending = ascending;
         member.lo = std::make_unique<Expr>(Expr::INT_LIT);
         member.lo->flp = init.flp;
-        member.lo->intValue = elements - 1;
+        member.lo->intValue = left;
         member.hi = std::make_unique<Expr>(Expr::INT_LIT);
         member.hi->flp = init.flp;
-        member.hi->intValue = 0;
+        member.hi->intValue = right;
         spec.memberConstraints.push_back(std::move(member));
     }
 }

@@ -224,8 +224,26 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     }
     const bool aggregateOperand
         = expr.a->kind == Expr::AGG_POSITIONAL || expr.a->kind == Expr::AGG_NAMED;
+    const auto unconstrainedRecord = [](const VType& type) {
+        return type.kind == VType::RECORD
+               && std::any_of(type.fields.begin(), type.fields.end(),
+                              [](const VField& field) { return field.width == 0; });
+    };
     AstNodeExpr* valuep = nullptr;
     if (aggregateOperand && declared != m_types.end()) {
+        if (unconstrainedRecord(declared->second)) {
+            // An unconstrained record mark takes each element's bounds from the value its
+            // association gives (IEEE 1076-2008 9.3.6, 9.3.3)
+            TypeSpec spec;
+            spec.flp = flp;
+            spec.mark = expr.text;
+            completeRecordType(spec, *expr.a);
+            if (!spec.memberConstraints.empty()) {
+                VType marked;
+                if (!resolveType(spec, marked)) return nullptr;
+                return lowerExpr(*expr.a, &marked);
+            }
+        }
         valuep = lowerExpr(*expr.a, &declared->second);
     } else if (aggregateOperand && builtinVector) {
         VType aggregateType;
