@@ -609,12 +609,18 @@ class Lowering final {
         return type.kind == VType::ARRAY || type.kind == VType::RECORD;
     }
 
+    //! A constructed constant takes the sign of its data type: a later reader of the
+    //! number's own flag then reads a negative value back as negative, not as its pattern
+    static AstConst* signedConst(AstConst* constp) {
+        constp->num().isSigned(constp->dtypep()->isSigned());
+        return constp;
+    }
     AstConst* makeIntConst(FileLine* flp, int64_t value) const {
         const VType type = intType(flp);
         V3Number num{flp, type.width, static_cast<uint32_t>(value)};
         AstConst* const constp = new AstConst{flp, num};
         constp->dtypep(type.dtp);
-        return constp;
+        return signedConst(constp);
     }
     //! A folded constant of the type recorded for its name: an enumeration literal for an
     //! enumeration loop parameter, an integer otherwise
@@ -628,7 +634,7 @@ class Lowering final {
         AstConst* const constp
             = new AstConst{flp, V3Number{flp, type.width, static_cast<uint32_t>(value)}};
         constp->dtypep(type.dtp);
-        return constp;
+        return signedConst(constp);
     }
     AstConst* loopConst(FileLine* flp, int64_t value, const VType* enump) const {
         return enump ? makeEnumConst(flp, *enump, value) : makeIntConst(flp, value);
@@ -639,7 +645,7 @@ class Lowering final {
         num.setQuad(static_cast<uint64_t>(value));
         AstConst* const constp = new AstConst{flp, num};
         constp->dtypep(type.dtp);
-        return constp;
+        return signedConst(constp);
     }
     //! Constant from a logic bit string; '1' sets, 'x'/'-' are don't-care, 'z' resolves low
     AstConst* makeBitsConst(FileLine* flp, AstNodeDType* dtp, const std::string& bits) const {
@@ -668,7 +674,7 @@ class Lowering final {
         V3Number num{flp, type.width, static_cast<uint32_t>(value)};
         AstConst* const constp = new AstConst{flp, num};
         constp->dtypep(type.dtp);
-        return constp;
+        return signedConst(constp);
     }
     //! Constant from a character string: an unsigned vector of 8-bit codes with the
     //! first character in the most significant byte, matching a string generic's layout
