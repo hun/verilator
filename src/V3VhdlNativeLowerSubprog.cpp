@@ -125,24 +125,26 @@ void Lowering::registerSubprograms(const std::vector<SubprogramDecl>& decls, int
     }
 }
 
-std::vector<const SubprogramDecl*> Lowering::visibleSubprograms(const std::string& name) const {
-    std::vector<const SubprogramDecl*> out;
+std::vector<const Lowering::SubprogramRef*>
+Lowering::visibleSubprograms(const std::string& name) const {
+    std::vector<const SubprogramRef*> out;
     const auto it = m_subprograms.find(name);
-    if (it == m_subprograms.end()) return out;
+    if (!it) return out;
+    const std::vector<SubprogramRef>& refs = it->second;
     // Declarations of a nested inlining hide the outer ones, then a process's own
     // subprograms hide those of the declarative part and packages
     int bestFrame = -2;
     bool bestProcessLocal = false;
-    for (const SubprogramRef& ref : it->second) {
+    for (const SubprogramRef& ref : refs) {
         if (ref.frame > bestFrame
             || (ref.frame == bestFrame && ref.processLocal && !bestProcessLocal)) {
             bestFrame = ref.frame;
             bestProcessLocal = ref.processLocal;
         }
     }
-    for (const SubprogramRef& ref : it->second) {
+    for (const SubprogramRef& ref : refs) {
         if (ref.frame != bestFrame || ref.processLocal != bestProcessLocal) continue;
-        out.push_back(ref.declp);
+        out.push_back(&ref);
     }
     return out;
 }
@@ -218,10 +220,14 @@ const SubprogramDecl* Lowering::resolveCall(const Expr& call, bool function,
     } else {
         name = call.kind == Expr::INDEX && call.a ? call.a->text : call.text;
         const auto it = m_subprograms.find(name);
-        if (it != m_subprograms.end()) {
-            for (const SubprogramDecl* const declp : visibleSubprograms(name)) {
-                for (const SubprogramRef& ref : it->second)
-                    if (ref.declp == declp) refs.push_back(&ref);
+        if (it) {
+            // Keep every ref the visible declarations name, in table order
+            std::set<const SubprogramDecl*> visible;
+            for (const SubprogramRef* const refp : visibleSubprograms(name)) {
+                visible.insert(refp->declp);
+            }
+            for (const SubprogramRef& ref : it->second) {
+                if (visible.count(ref.declp)) refs.push_back(&ref);
             }
         }
     }
@@ -580,11 +586,12 @@ bool Lowering::actualTypeUncached(const Expr& expr, VType& out) const {
 bool Lowering::actualTypeUnary(const Expr& expr, VType& out) const {
     // A user-defined operator on this operand's type decides the result type; one on
     // other types, as a package may declare for its own, does not
-    const std::vector<const SubprogramDecl*> userOps = visibleSubprograms(expr.text);
+    const std::vector<const SubprogramRef*> userOps = visibleSubprograms(expr.text);
     if (!userOps.empty()) {
         VType operand;
         if (!expr.a || !actualType(*expr.a, operand)) return false;
-        for (const SubprogramDecl* const subp : userOps) {
+        for (const SubprogramRef* const refp : userOps) {
+            const SubprogramDecl* const subp = refp->declp;
             const std::vector<std::pair<const FormalDecl*, std::string>> slots
                 = formalSlots(*subp);
             VType formal;
@@ -643,7 +650,8 @@ bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
     if (!visibleSubprograms(op).empty()) {
         if (!knownA || !knownB) return false;
         const SubprogramDecl* matchp = nullptr;
-        for (const SubprogramDecl* const subp : visibleSubprograms(op)) {
+        for (const SubprogramRef* const refp : visibleSubprograms(op)) {
+            const SubprogramDecl* const subp = refp->declp;
             if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody || subp->impure) continue;
             const std::vector<std::pair<const FormalDecl*, std::string>> slots
                 = formalSlots(*subp);
@@ -884,7 +892,8 @@ bool Lowering::actualTypeCall(const Expr& expr, VType& out) const {
     spec.mark = expr.text;
     if (formalType(spec, out)) return true;  // A type conversion carries its mark
     std::vector<const SubprogramDecl*> candidates;
-    for (const SubprogramDecl* const subp : visibleSubprograms(expr.text)) {
+    for (const SubprogramRef* const refp : visibleSubprograms(expr.text)) {
+        const SubprogramDecl* const subp = refp->declp;
         if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody || subp->impure) continue;
         std::string why;
         if (!subprogramMatches(expr, *subp, why)) continue;
@@ -1416,9 +1425,11 @@ bool Lowering::userDeclarationShadows(const Expr& call) const {
         && !isToStringFunction(name)) {
         return true;
     }
-    for (const SubprogramDecl* const subp : visibleSubprograms(name)) {
+    for (const SubprogramRef* const refp : visibleSubprograms(name)) {
         std::string why;
-        if (subprogramMatches(call, *subp, why) && formalsAccept(call, *subp)) return true;
+        if (subprogramMatches(call, *refp->declp, why) && formalsAccept(call, *refp->declp)) {
+            return true;
+        }
     }
     return false;
 }
@@ -1443,7 +1454,8 @@ AstNodeExpr* Lowering::lowerUserOperator(const Expr& expr, const VType* contextp
     // pair of conversions or calls keeps its built-in operator.
     if (!have0 && !have1 && (width0 == 0 || width1 == 0)) return nullptr;
     std::vector<const SubprogramDecl*> matches;
-    for (const SubprogramDecl* const subp : visibleSubprograms(expr.text)) {
+    for (const SubprogramRef* const refp : visibleSubprograms(expr.text)) {
+        const SubprogramDecl* const subp = refp->declp;
         if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody || subp->impure) continue;
         const std::vector<std::pair<const FormalDecl*, std::string>> slots = formalSlots(*subp);
         if (slots.size() != 2) continue;
@@ -1501,7 +1513,8 @@ AstNodeExpr* Lowering::lowerUserUnary(const Expr& expr, const VType* contextp, b
     VType actual;
     if (!actualType(*expr.a, actual)) return nullptr;
     std::vector<const SubprogramDecl*> matches;
-    for (const SubprogramDecl* const subp : visibleSubprograms(expr.text)) {
+    for (const SubprogramRef* const refp : visibleSubprograms(expr.text)) {
+        const SubprogramDecl* const subp = refp->declp;
         if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody || subp->impure) continue;
         const std::vector<std::pair<const FormalDecl*, std::string>> slots = formalSlots(*subp);
         if (slots.size() != 1) continue;
@@ -1530,7 +1543,7 @@ AstNodeExpr* Lowering::lowerUserUnary(const Expr& expr, const VType* contextp, b
     return lowerFunctionCall(call, contextp, matches.front());
 }
 
-void Lowering::captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env) const {
+void Lowering::captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env) {
     // The scope a call captures: an active inlining's environment, else the process that
     // declared it, else the module's declarative part
     if (ref.frame >= 0) {
@@ -2095,12 +2108,14 @@ AstNodeExpr* Lowering::evalFileInit(const SubprogramDecl& subp, const Expr& call
 
 //! The visible reference to a subprogram declaration, or nullptr if it is hidden
 const Lowering::SubprogramRef* Lowering::visibleRef(const SubprogramDecl* declp) const {
-    for (const auto& entry : m_subprograms) {
+    // The refs live in the table's layers, which outlive the call
+    const SubprogramRef* foundp = nullptr;
+    m_subprograms.forEach([&](const auto& entry) {
         for (const SubprogramRef& ref : entry.second) {
-            if (ref.declp == declp) return &ref;
+            if (ref.declp == declp && !foundp) foundp = &ref;
         }
-    }
-    return nullptr;
+    });
+    return foundp;
 }
 
 //! Bind an inlined function's aliases, local types and local variables into its
@@ -3469,7 +3484,8 @@ Lowering::FuncExec Lowering::execFuncIterations(const Stmt& stmt, int64_t value,
                                                 bool up, int depth) {
     FileLine* const flp = stmt.flp;
     const bool isFor = stmt.kind == Stmt::FOR;
-    const VType* const enump = isFor ? loopEnumType(stmt) : nullptr;
+    VType enumType;
+    const VType* const enump = isFor && loopEnumType(stmt, enumType) ? &enumType : nullptr;
     while (true) {
         if (isFor) {
             if (up ? value > right : value < right) return FuncExec::NORMAL;
@@ -3588,7 +3604,8 @@ AstNodeExpr* Lowering::evalFuncFor(const Stmt& stmt, const InlineCont& postCont,
     int64_t right = 0;
     bool up = true;
     if (!funcForBounds(stmt, left, right, up)) return nullptr;
-    const VType* const enump = loopEnumType(stmt);
+    VType enumType;
+    const VType* const enump = loopEnumType(stmt, enumType) ? &enumType : nullptr;
     if (up ? right < left : right > left) return postCont(activeEnv());  // Empty range
     const int64_t step = up ? 1 : -1;
     // Each iteration becomes a continuation frame; the body's continuation is the next

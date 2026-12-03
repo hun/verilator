@@ -144,11 +144,11 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
         if (m_subprograms.count(expr.text)) {
             // A function whose formals all have defaults may be called without
             // parentheses; a procedure name alone is not a value
-            const std::vector<const SubprogramDecl*> visible = visibleSubprograms(expr.text);
-            const bool anyFunction = std::any_of(visible.begin(), visible.end(),
-                                                 [](const SubprogramDecl* const subp) {
-                                                     return subp->kind == SubprogramDecl::FUNCTION;
-                                                 });
+            const std::vector<const SubprogramRef*> visible = visibleSubprograms(expr.text);
+            const bool anyFunction
+                = std::any_of(visible.begin(), visible.end(), [](const SubprogramRef* const refp) {
+                      return refp->declp->kind == SubprogramDecl::FUNCTION;
+                  });
             if (!anyFunction) {
                 flp->v3error("VHDL: procedure '" + expr.spelling + "' used in an expression.");
                 return nullptr;
@@ -414,9 +414,10 @@ ExprP Lowering::indexOfNoFormalCall(const Expr& expr) const {
     const auto candidates = visibleSubprograms(expr.a->text);
     const bool noFormals = !candidates.empty()
                            && std::all_of(candidates.begin(), candidates.end(),
-                                          [this](const SubprogramDecl* const subp) {
-                                              return subp->kind == SubprogramDecl::FUNCTION
-                                                     && formalSlots(*subp).empty();
+                                          [this](const SubprogramRef* const refp) {
+                                              const SubprogramDecl& subp = *refp->declp;
+                                              return subp.kind == SubprogramDecl::FUNCTION
+                                                     && formalSlots(subp).empty();
                                           });
     if (!noFormals) return nullptr;
     ExprP indexed = std::make_unique<Expr>(Expr::INDEX);
@@ -4046,9 +4047,9 @@ void Lowering::registerSubprogramAlias(const AliasDecl& alias) {
         if (packageNameOf(*designator.a, pkg)) importPackage(pkg);
     }
     const auto it = m_subprograms.find(designator.text);
-    if (it == m_subprograms.end()) return;  // A standard-package name has no declaration
+    if (!it) return;  // A standard-package name has no declaration
+    if (alias.name == designator.text) return;  // An alias may not rename its own designator
     std::vector<SubprogramRef>& refs = m_subprograms[alias.name];
-    if (&refs == &it->second) return;  // An alias may not rename its own designator
     for (const SubprogramRef& ref : it->second) {
         const bool known = std::any_of(refs.begin(), refs.end(), [=](const SubprogramRef& r) {
             return r.declp == ref.declp;

@@ -330,23 +330,23 @@ bool Lowering::lowerFlopIdiom(const Process& process) {
     return true;
 }
 
-Lowering::ScopeSave Lowering::saveScope() const {
+Lowering::ScopeSave Lowering::saveScope() {
     ScopeSave saved;
-    saved.scope = m_scope;
-    saved.consts = m_consts;
-    saved.preConsts = m_preConsts;
-    saved.types = m_types;
-    saved.ambiguousTypes = m_ambiguousTypes;
-    saved.ambiguousObjects = m_ambiguousObjects;
-    saved.ambiguousLiterals = m_ambiguousLiterals;
-    saved.useImported = m_useImported;
-    saved.objectFrom = m_objectFrom;
-    saved.constValues = m_constValues;
-    saved.constTypes = m_constTypes;
-    saved.enumConsts = m_enumConsts;
-    saved.subprograms = m_subprograms;
-    saved.components = m_components;
-    saved.stdUses = m_stdUses;
+    saved.scope = m_scope.snapshot();
+    saved.consts = m_consts.snapshot();
+    saved.preConsts = m_preConsts.snapshot();
+    saved.types = m_types.snapshot();
+    saved.ambiguousTypes = m_ambiguousTypes.snapshot();
+    saved.ambiguousObjects = m_ambiguousObjects.snapshot();
+    saved.ambiguousLiterals = m_ambiguousLiterals.snapshot();
+    saved.useImported = m_useImported.snapshot();
+    saved.objectFrom = m_objectFrom.snapshot();
+    saved.constValues = m_constValues.snapshot();
+    saved.constTypes = m_constTypes.snapshot();
+    saved.enumConsts = m_enumConsts.snapshot();
+    saved.subprograms = m_subprograms.snapshot();
+    saved.components = m_components.snapshot();
+    saved.stdUses = m_stdUses.snapshot();
     return saved;
 }
 

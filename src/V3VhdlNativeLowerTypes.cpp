@@ -450,7 +450,8 @@ bool Lowering::pushPureCall(const Expr& call, const Expr*& returnp) const {
         return false;
     }
     const SubprogramDecl* candidatep = nullptr;
-    for (const SubprogramDecl* const subp : visibleSubprograms(*namep)) {
+    for (const SubprogramRef* const refp : visibleSubprograms(*namep)) {
+        const SubprogramDecl* const subp = refp->declp;
         if (subp->kind != SubprogramDecl::FUNCTION || subp->impure || !subp->hasBody) continue;
         if (std::any_of(m_pureCalls.cbegin(), m_pureCalls.cend(),
                         [=](const PureCall& frame) { return frame.subp == subp; })) {
@@ -1547,25 +1548,30 @@ bool Lowering::discreteTypeRange(const Expr& range, int64_t& left, int64_t& righ
     return true;
 }
 
-//! The enumeration type a for loop's parameter takes, null for an integer parameter. The
-//! range is a type mark or its 'range, or its first bound is an enumeration literal.
-const VType* Lowering::loopEnumType(const Stmt& loop) const {
+//! Fill `out` with the enumeration type a for loop's parameter takes, false for an integer
+//! parameter. The range is a type mark or its 'range, or its first bound is a literal.
+bool Lowering::loopEnumType(const Stmt& loop, VType& out) const {
     const Expr* const bound = loop.b.get();
-    if (!bound) return nullptr;
+    if (!bound) return false;
     const Expr* const namep = !loop.c && bound->kind == Expr::ATTR ? bound->a.get() : bound;
-    if (!namep || namep->kind != Expr::NAME) return nullptr;
+    if (!namep || namep->kind != Expr::NAME) return false;
     if (!loop.c) {
-        const auto typeIt = m_types.find(namep->text);
-        return typeIt != m_types.end() && typeIt->second.kind == VType::ENUM ? &typeIt->second
-                                                                             : nullptr;
+        const auto typep = m_types.find(namep->text);
+        if (!typep || typep->second.kind != VType::ENUM) return false;
+        out = typep->second;
+        return true;
     }
-    if (m_ambiguousLiterals.count(namep->text) || !m_enumConsts.count(namep->text)) return nullptr;
-    for (const auto& type : m_types) {
-        if (type.second.kind == VType::ENUM && type.second.declares(namep->text)) {
-            return &type.second;
-        }
-    }
-    return nullptr;
+    if (m_ambiguousLiterals.count(namep->text)) return false;
+    VType enumType;
+    bool found = false;
+    m_types.forEach([&](const auto& entry) {
+        if (found || entry.second.kind != VType::ENUM) return;
+        if (!entry.second.declares(namep->text)) return;
+        enumType = entry.second;
+        found = true;
+    });
+    if (found) out = enumType;
+    return found;
 }
 
 bool Lowering::constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right,

@@ -221,7 +221,7 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
         if (isType || !direct) return;
         const auto fromIt = m_objectFrom.find(key);
         if (fromIt == m_objectFrom.end()) {
-            if (inserted) m_objectFrom.emplace(key, name);
+            if (inserted) m_objectFrom[key] = name;
         } else if (fromIt->second != name) {
             m_ambiguousObjects.insert(key);
         }
@@ -500,12 +500,12 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
 PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
     PackageInfo info;
     info.aliases = m_aliases;
-    info.types = std::move(m_types);
-    info.consts = std::move(m_consts);
-    info.constValues = std::move(m_constValues);
-    info.constTypes = std::move(m_constTypes);
-    info.enumConsts = std::move(m_enumConsts);
-    info.ambiguousLiterals = m_ambiguousLiterals;
+    info.types = m_types.materialize();
+    info.consts = m_consts.materialize();
+    info.constValues = m_constValues.materialize();
+    info.constTypes = m_constTypes.materialize();
+    info.enumConsts = m_enumConsts.materialize();
+    info.ambiguousLiterals = m_ambiguousLiterals.materialize();
     info.realConsts = std::move(m_realConsts);
     info.owned = std::move(m_ownedConsts);
     info.signals = std::move(m_packageSignals);
@@ -544,7 +544,7 @@ PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
     // body makes is private to it, unless it completes one the specification published;
     // poc's configuration declares `ite` in its body, and open-logic's `ppcOr` calls
     // `log2ceil` of the math package, which is inlined with that package's scope
-    for (const auto& entry : m_subprograms) {
+    m_subprograms.forEach([&](const auto& entry) {
         for (const SubprogramRef& ref : entry.second) {
             if (ref.imported) continue;
             const bool completesSpec = std::any_of(
@@ -560,7 +560,7 @@ PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
                 info.subprograms.push_back(ref.declp);
             }
         }
-    }
+    });
     for (const auto& use : pkg.uses) {
         const std::pair<std::string, std::string> entry{use.pkg, use.decl};
         if (std::find(info.uses.begin(), info.uses.end(), entry) == info.uses.end()) {
@@ -1364,12 +1364,12 @@ bool Lowering::bindSubprogramGeneric(const PortAssoc& assoc, const std::string& 
                                      GenericBindings& bindings) {
     // The actual names a subprogram visible where the instance is declared
     GenericBinding binding;
-    const std::vector<const SubprogramDecl*> visible = visibleSubprograms(assoc.actual->text);
+    const std::vector<const SubprogramRef*> visible = visibleSubprograms(assoc.actual->text);
     if (visible.empty()) {
         unsupportedError(assoc.flp, "generic subprogram parameter actual");
         return false;
     }
-    binding.subp = visible.back();
+    binding.subp = visible.back()->declp;
     bindings[folded] = binding;
     return true;
 }

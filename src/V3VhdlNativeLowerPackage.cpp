@@ -188,8 +188,9 @@ bool Lowering::deferUnresolvedConstant(
         importPackage(packageName);
     }
     const auto refs = visibleSubprograms(callName);
-    const bool anyBody = std::any_of(
-        refs.begin(), refs.end(), [](const SubprogramDecl* const subp) { return subp->hasBody; });
+    const bool anyBody
+        = std::any_of(refs.begin(), refs.end(),
+                      [](const SubprogramRef* const refp) { return refp->declp->hasBody; });
     if (!refs.empty() && !anyBody) {
         m_deferredConsts.push_back(DeferredConst{names, &type, &init, flp, m_unitName});
         return true;

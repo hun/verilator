@@ -28,7 +28,9 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <array>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -115,46 +117,215 @@ struct GenericBinding final {
 };
 using GenericBindings = std::map<std::string, GenericBinding>;
 
-//! Map with O(1) copies: a scope snapshot shares the table until one side writes. Reads go
-//! through a const view, so a lookup never copies a table a snapshot still shares
-template <typename Value>
-class CowMap final {
-    using Map = std::unordered_map<std::string, Value>;
-
+//! A table whose snapshot costs O(written): the entries in force are an immutable chain of
+//! layers plus an overlay of entries written since the last snapshot. A snapshot moves the
+//! overlay into a new layer the snapshot and the table share, so neither copies entries.
+template <typename Map>
+class LayeredMap final {
 public:
-    using const_iterator = typename Map::const_iterator;
+    using Key = typename Map::key_type;
+    using Value = typename Map::mapped_type;
 
-    CowMap()
-        : m_mapp{std::make_shared<Map>()} {}
-    CowMap(const CowMap&) = default;
-    CowMap& operator=(const CowMap&) = default;
-    CowMap(CowMap&&) = default;
-    CowMap& operator=(CowMap&&) = default;
+    using Entry = typename Map::value_type;  //!< A key and its value, as find returns it
+    using const_iterator = const Entry*;  //!< find result; null is end()
 
-    const_iterator find(const std::string& key) const { return m_mapp->find(key); }
-    size_t count(const std::string& key) const { return m_mapp->count(key); }
-    Value& operator[](const std::string& key) {
-        detach();
-        return (*m_mapp)[key];
+    LayeredMap() = default;
+
+    //! The entry `key` names, or end() if the table has none
+    const_iterator find(const Key& key) const {
+        const auto overlayIt = m_overlay.find(key);
+        if (overlayIt != m_overlay.end()) return &*overlayIt;
+        if (m_erased.count(key)) return end();
+        for (const Layer* layerp = m_basep.get(); layerp; layerp = layerp->parentp.get()) {
+            const auto it = layerp->entries.find(key);
+            if (it != layerp->entries.end()) return &*it;
+            if (layerp->erased.count(key)) return end();
+        }
+        return end();
     }
-    void erase(const std::string& key) {
-        detach();
-        m_mapp->erase(key);
+    static constexpr const_iterator end() { return nullptr; }
+    size_t count(const Key& key) const { return find(key) ? 1 : 0; }
+    //! A writable entry, seeded with the value the table shows so that a caller mutating
+    //! it through the reference builds on that value
+    Value& operator[](const Key& key) {
+        m_erased.erase(key);
+        const auto overlayIt = m_overlay.find(key);
+        if (overlayIt != m_overlay.end()) return overlayIt->second;
+        const_iterator const basep = find(key);
+        return basep ? m_overlay.emplace(key, basep->second).first->second : m_overlay[key];
+    }
+    void erase(const Key& key) {
+        m_overlay.erase(key);
+        if (find(key)) m_erased.insert(key);
     }
     void clear() {
-        detach();
-        m_mapp->clear();
+        m_basep.reset();
+        m_overlay.clear();
+        m_erased.clear();
     }
-    bool empty() const { return m_mapp->empty(); }
-    size_t size() const { return m_mapp->size(); }
-    const_iterator begin() const { return m_mapp->begin(); }
-    const_iterator end() const { return m_mapp->end(); }
+    //! Snapshot the entries in force; this table and the snapshot both continue from them
+    LayeredMap snapshot() {
+        LayeredMap snap;
+        if (m_overlay.empty() && m_erased.empty()) {
+            snap.m_basep = m_basep;  // Nothing was written since the last snapshot
+            return snap;
+        }
+        auto layerp = std::make_shared<Layer>();
+        layerp->parentp = std::move(m_basep);
+        layerp->entries = std::move(m_overlay);
+        layerp->erased = std::move(m_erased);
+        layerp->depth = (layerp->parentp ? layerp->parentp->depth : 0) + 1;
+        if (layerp->depth > MAX_LAYERS) {
+            // Lookups walk the chain, so collapse it before it grows long
+            auto flattenedp = std::make_shared<Layer>();
+            flattenedp->entries = layerp->merge();
+            layerp = std::move(flattenedp);
+        }
+        m_basep = layerp;
+        snap.m_basep = std::move(layerp);
+        m_overlay.clear();
+        m_erased.clear();
+        return snap;
+    }
+    //! Visit every entry in force, in key order
+    template <typename Fn>
+    void forEach(Fn fn) const {
+        const Map merged = materialize();
+        for (const auto& entry : merged) fn(entry);
+    }
+    //! Identity of the frozen entries: equal only for tables that share them
+    const void* identity() const { return m_basep.get(); }
+    //! The entries in force, in key order
+    Map materialize() const {
+        Map merged = m_basep ? m_basep->merge() : Map{};
+        for (const Key& key : m_erased) merged.erase(key);
+        for (const auto& entry : m_overlay) merged[entry.first] = entry.second;
+        return merged;
+    }
 
 private:
-    void detach() {
-        if (m_mapp.use_count() > 1) m_mapp = std::make_shared<Map>(*m_mapp);
+    struct Layer final {
+        std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
+        Map entries;  // Entries written since the parent
+        std::set<Key> erased;  // Keys this layer hides from the parent
+        int depth = 1;  // Layers to the root of the chain
+        //! The entries of this layer's chain, in key order
+        Map merge() const {
+            std::vector<const Layer*> chain;
+            for (const Layer* layerp = this; layerp; layerp = layerp->parentp.get()) {
+                chain.push_back(layerp);
+            }
+            Map merged;
+            std::set<Key> shadowed;
+            for (const Layer* layerp : chain) {
+                for (const auto& entry : layerp->entries) {
+                    if (!shadowed.count(entry.first)) merged.emplace(entry.first, entry.second);
+                }
+                for (const auto& entry : layerp->entries) shadowed.insert(entry.first);
+                shadowed.insert(layerp->erased.begin(), layerp->erased.end());
+            }
+            return merged;
+        }
+    };
+    static constexpr int MAX_LAYERS = 32;  // A deeper chain is collapsed at the next snapshot
+    std::shared_ptr<const Layer> m_basep;  // Entries frozen by earlier snapshots
+    Map m_overlay;  // Entries written since the last snapshot
+    std::set<Key> m_erased;  // Keys erased from the layers
+};
+
+//! The set counterpart of LayeredMap
+template <typename Set>
+class LayeredSet final {
+public:
+    using Key = typename Set::value_type;
+
+    LayeredSet() = default;
+
+    size_t count(const Key& key) const {
+        if (m_inserted.count(key)) return 1;
+        if (m_erased.count(key)) return 0;
+        for (const Layer* layerp = m_basep.get(); layerp; layerp = layerp->parentp.get()) {
+            if (layerp->entries.count(key)) return 1;
+            if (layerp->erased.count(key)) return 0;
+        }
+        return 0;
     }
-    std::shared_ptr<Map> m_mapp;  // Shared map, copied on first write if shared
+    template <typename It>
+    void insert(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
+    void insert(const Key& key) {
+        m_erased.erase(key);
+        m_inserted.insert(key);
+    }
+    void erase(const Key& key) {
+        m_inserted.erase(key);
+        if (count(key)) m_erased.insert(key);
+    }
+    void clear() {
+        m_basep.reset();
+        m_inserted.clear();
+        m_erased.clear();
+    }
+    LayeredSet snapshot() {
+        LayeredSet snap;
+        if (m_inserted.empty() && m_erased.empty()) {
+            snap.m_basep = m_basep;
+            return snap;
+        }
+        auto layerp = std::make_shared<Layer>();
+        layerp->parentp = std::move(m_basep);
+        layerp->entries = std::move(m_inserted);
+        layerp->erased = std::move(m_erased);
+        layerp->depth = (layerp->parentp ? layerp->parentp->depth : 0) + 1;
+        if (layerp->depth > MAX_LAYERS) {
+            auto flattenedp = std::make_shared<Layer>();
+            flattenedp->entries = layerp->merge();
+            layerp = std::move(flattenedp);
+        }
+        m_basep = layerp;
+        snap.m_basep = std::move(layerp);
+        m_inserted.clear();
+        m_erased.clear();
+        return snap;
+    }
+    //! Identity of the frozen entries: equal only for tables that share them
+    const void* identity() const { return m_basep.get(); }
+    //! The entries in force, in key order
+    Set materialize() const {
+        Set merged = m_basep ? m_basep->merge() : Set{};
+        for (const Key& key : m_erased) merged.erase(key);
+        merged.insert(m_inserted.begin(), m_inserted.end());
+        return merged;
+    }
+
+private:
+    struct Layer final {
+        std::shared_ptr<const Layer> parentp;  // Entries this layer was written over
+        Set entries;  // Entries written since the parent
+        std::set<Key> erased;  // Keys this layer hides from the parent
+        int depth = 1;  // Layers to the root of the chain
+        Set merge() const {
+            std::vector<const Layer*> chain;
+            for (const Layer* layerp = this; layerp; layerp = layerp->parentp.get()) {
+                chain.push_back(layerp);
+            }
+            Set merged;
+            std::set<Key> shadowed;
+            for (const Layer* layerp : chain) {
+                for (const Key& key : layerp->entries) {
+                    if (!shadowed.count(key)) merged.insert(key);
+                }
+                shadowed.insert(layerp->entries.begin(), layerp->entries.end());
+                shadowed.insert(layerp->erased.begin(), layerp->erased.end());
+            }
+            return merged;
+        }
+    };
+    static constexpr int MAX_LAYERS = 32;  // A deeper chain is collapsed at the next snapshot
+    std::shared_ptr<const Layer> m_basep;  // Entries frozen by earlier snapshots
+    Set m_inserted;  // Entries written since the last snapshot
+    std::set<Key> m_erased;  // Keys erased from the layers
 };
 
 class Lowering final {
@@ -174,24 +345,25 @@ class Lowering final {
     };
     //! Module-level declarations a process hides, restored when it ends
     struct ScopeSave final {
-        CowMap<VarInfo> scope;  // Visible signals and ports by folded name
-        std::map<std::string, int64_t> consts;  // Integer constants by folded name
+        LayeredMap<std::map<std::string, VarInfo>> scope;  // Visible signals and ports
+        LayeredMap<std::map<std::string, int64_t>> consts;  // Integer constants
         // Integer constants visible while registering types
-        std::map<std::string, int64_t> preConsts;
-        std::map<std::string, VType> types;  // Declared types by folded name
-        std::set<std::string> ambiguousTypes;  // Type names imported from two packages
-        std::set<std::string> ambiguousObjects;  // Objects more than one use clause made visible
-        std::set<std::string> ambiguousLiterals;  // Enumeration literals from two types
-        std::set<std::string> useImported;  // Names a use clause made visible
-        std::map<std::string, std::string> objectFrom;  // Package each use-imported name came from
-        std::map<std::string, AstConst*> constValues;  // Typed constants by folded name
-        std::map<std::string, VType> constTypes;  // Type of each typed constant
-        std::map<std::string, AstConst*> enumConsts;  // Enumeration literals by folded name
+        LayeredMap<std::map<std::string, int64_t>> preConsts;
+        LayeredMap<std::map<std::string, VType>> types;  // Declared types by folded name
+        LayeredSet<std::set<std::string>> ambiguousTypes;  // Type names from two packages
+        // Objects more than one use clause made visible, and the package each name came from
+        LayeredSet<std::set<std::string>> ambiguousObjects;
+        LayeredMap<std::map<std::string, std::string>> objectFrom;
+        LayeredSet<std::set<std::string>> ambiguousLiterals;  // Literals from two types
+        LayeredSet<std::set<std::string>> useImported;  // Names a use clause made visible
+        LayeredMap<std::map<std::string, AstConst*>> constValues;  // Typed constants
+        LayeredMap<std::map<std::string, VType>> constTypes;  // Type of each typed constant
+        LayeredMap<std::map<std::string, AstConst*>> enumConsts;  // Enumeration literals
         // Visible subprograms by folded name
-        std::map<std::string, std::vector<SubprogramRef>> subprograms;
+        LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> subprograms;
         // Visible component declarations by folded name
-        std::map<std::string, const ComponentDecl*> components;
-        std::set<std::string> stdUses;  // Standard packages the context clause names
+        LayeredMap<std::map<std::string, const ComponentDecl*>> components;
+        LayeredSet<std::set<std::string>> stdUses;  // Standard packages the clause names
     };
     //! One name bound during subprogram inlining: an expression value, or an lvalue
     struct InlineBinding final {
@@ -240,14 +412,17 @@ class Lowering final {
     int64_t m_execIterations = 0;  // Loop iterations run in place under the outermost call
     std::string m_execLabel;  // Loop label of the EXIT/NEXT being taken, empty for innermost
     AstNodeExpr* m_execResultp = nullptr;  // Value of the RETURN being taken
-    std::map<std::string, std::vector<SubprogramRef>> m_subprograms;  // Visible, by name
-    std::map<std::string, const ComponentDecl*> m_components;  // Visible, by name
+    // Visible subprograms by folded name
+    LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> m_subprograms;
+    // Visible components by folded name
+    LayeredMap<std::map<std::string, const ComponentDecl*>> m_components;
     int m_concurrentProc = 0;  // Lowering a concurrent procedure call body
     bool m_passive = false;  // Lowering the entity statement part, which may not assign
     ScopeSave m_moduleScope;  // Module declarative part, hidden by processes
     int m_procVarSeq = 0;  // Disambiguates procedure local variables
     const VType* m_funcRetp = nullptr;  // Return-type context for function bodies
-    CowMap<VarInfo> m_scope;  // Signals and ports by folded name; copy-on-write
+    // Signals and ports by folded name
+    LayeredMap<std::map<std::string, VarInfo>> m_scope;
     //! Statements produced while lowering an expression, emitted before the statement
     AstNodeStmt* m_pendingStmtp = nullptr;
     //! Whether this point has a statement sink, so a local array can become a variable
@@ -286,9 +461,9 @@ class Lowering final {
     }
     // Symbolic values of process variables, for slice widths from their relations
     std::map<std::string, ExprP> m_varVals;
-    std::map<std::string, int64_t> m_consts;  // Integer constants by folded name
+    LayeredMap<std::map<std::string, int64_t>> m_consts;  // Integer constants by name
     //! Integer constants needed while registering types, before full declaration emission
-    std::map<std::string, int64_t> m_preConsts;
+    LayeredMap<std::map<std::string, int64_t>> m_preConsts;
     //! Elaboration-time real constants by folded name
     std::map<std::string, double> m_realConsts;
     //! A package specification constant whose initializer calls a subprogram with no body
@@ -316,7 +491,7 @@ class Lowering final {
         const SubprogramDecl* subp = nullptr;  // Subprogram being folded
     };
     mutable std::vector<PureCall> m_pureCalls;  // Pure calls being folded, innermost last
-    std::map<std::string, VType> m_types;  // Declared types by folded name
+    LayeredMap<std::map<std::string, VType>> m_types;  // Declared types by folded name
     //! A type the declarative part deferred, with the sequence number of the part that
     //! deferred it: `resolveType` registers one at its first use, once the emitter has
     //! computed the constant its constraint names, and only its own part may finish it
@@ -326,8 +501,8 @@ class Lowering final {
     };
     std::map<std::string, DeferredType> m_deferredTypes;  // Deferred types by folded name
     size_t m_deferSeq = 0;  // Sequence number of the part being registered
-    std::map<std::string, AstConst*> m_constValues;  // Typed constants by folded name
-    std::map<std::string, VType> m_constTypes;  // Type of each typed constant
+    LayeredMap<std::map<std::string, AstConst*>> m_constValues;  // Typed constants
+    LayeredMap<std::map<std::string, VType>> m_constTypes;  // Type of each typed constant
     //! The generic bindings of the instance whose port map lowers, so a port default
     //! that names the entity's own generics sees the values this instance binds
     GenericBindings m_instanceBindings;
@@ -352,7 +527,7 @@ class Lowering final {
                        bool& exited, FileVals& vals, FileReaders& files);
     bool fileAssign(const Stmt& stmt, FileVal& value, FileVals& vals, FileReaders& files);
     bool fileCall(const Stmt& stmt, FileVals& vals, FileReaders& files);
-    std::map<std::string, AstConst*> m_enumConsts;  // Enumeration literals by folded name
+    LayeredMap<std::map<std::string, AstConst*>> m_enumConsts;  // Enumeration literals
     std::vector<std::unique_ptr<AstConst>> m_ownedConsts;  // Owns constants in the tables
     struct Edge final {
         AstVar* varp = nullptr;  // Signal whose edge is tested
@@ -418,21 +593,21 @@ class Lowering final {
     std::set<std::string> m_imported;  // Names that came from a used package
     // Names a `use` clause or a selected name made visible; a package does not re-export
     // them (IEEE 1076-2008 12.4)
-    std::set<std::string> m_useImported;
+    LayeredSet<std::set<std::string>> m_useImported;
     // Package that made each imported object name visible, so a second package's
     // homograph of that name is caught (IEEE 1076-2008 12.4)
-    std::map<std::string, std::string> m_objectFrom;
+    LayeredMap<std::map<std::string, std::string>> m_objectFrom;
     // Names more than one `use` clause made visible; a reference to one is an error
-    std::set<std::string> m_ambiguousObjects;
-    std::set<std::string> m_ambiguousTypes;  // Type names imported from two packages
-    std::set<std::string> m_ambiguousLiterals;  // Enumeration literals from two types
+    LayeredSet<std::set<std::string>> m_ambiguousObjects;
+    LayeredSet<std::set<std::string>> m_ambiguousTypes;  // Type names from two packages
+    LayeredSet<std::set<std::string>> m_ambiguousLiterals;  // Literals from two types
     bool m_stdLogicSigned = false;  // `use ieee.std_logic_signed.all` is in effect
     bool m_stdLogicUnsigned = false;  // `use ieee.std_logic_unsigned.all` is in effect
     bool m_stdLogicArith = false;  // `use ieee.std_logic_arith.all` is in effect
     bool m_numericStdUnsigned = false;  // `use ieee.numeric_std_unsigned.all`
     bool m_numericStdSigned = false;  // `use ieee.numeric_std_signed.all`
     //! Standard packages the unit's `use` clauses name, as `pkg` for `.all` or `pkg.decl`
-    std::set<std::string> m_stdUses;
+    LayeredSet<std::set<std::string>> m_stdUses;
     //! Element structure of an array dtype, including a function result's return type
     std::map<AstNodeDType*, VType> m_arrayDtypes;
     //! The enumeration type behind a dtype; its literal list is built once per dtype
@@ -887,7 +1062,7 @@ class Lowering final {
     copyMemberConstraints(const std::vector<TypeSpec::MemberConstraint>& members);
     bool constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right, bool& ascending);
     bool discreteTypeRange(const Expr& range, int64_t& left, int64_t& right, bool& up);
-    const VType* loopEnumType(const Stmt& loop) const;
+    bool loopEnumType(const Stmt& loop, VType& out) const;
     //! The index range an array attribute names: `A'HIGH(2)` is the second one, and an
     //! attribute written without an index is the first, IEEE 1076-2008 16.2.3
     const VType* indexRangeLevel(const Expr& expr, const VType& type) const;
@@ -1417,7 +1592,7 @@ class Lowering final {
     void lowerSequentialWaitProcess(const Process& process);
     AstNodeStmt* lowerSequentialWait(const Stmt& stmt);
     AstNodeStmt* makeWaitActivationBody(const WaitProcessLowering& ctx, AstNodeExpr* condp);
-    ScopeSave saveScope() const;
+    ScopeSave saveScope();
     void restoreScope(const ScopeSave& saved);
     //! Restores the enclosing declaration scope on every exit path
     class ScopeGuard final {
@@ -1735,7 +1910,7 @@ class Lowering final {
     bool formalsAccept(const Expr& call, const SubprogramDecl& sub) const;
     bool formalsExact(const Expr& call, const SubprogramDecl& sub) const;
     bool userDeclarationShadows(const Expr& call) const;
-    std::vector<const SubprogramDecl*> visibleSubprograms(const std::string& name) const;
+    std::vector<const SubprogramRef*> visibleSubprograms(const std::string& name) const;
     const SubprogramDecl* resolveCall(const Expr& call, bool function,
                                       const SubprogramRef** foundpp = nullptr,
                                       const VType* contextp = nullptr);
@@ -1743,7 +1918,7 @@ class Lowering final {
     AstNodeExpr* lowerUserOperator(const Expr& expr, const VType* contextp, bool& found);
     //! A user-defined prefix operator whose formal matches the operand
     AstNodeExpr* lowerUserUnary(const Expr& expr, const VType* contextp, bool& found);
-    void captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env) const;
+    void captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env);
     AstNodeExpr* inlineBinding(FileLine* flp, const std::string& name, bool write) const;
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, InlineEnv& env,
                                AstNodeStmt*& prologsp, bool lvalueFormals, bool concurrent);

@@ -2024,9 +2024,10 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
     const auto savedType = m_constTypes.find(stmt.loopVar);
     const bool hadType = savedType != m_constTypes.end();
     const VType savedTypeValue = hadType ? savedType->second : VType{};
-    if (const VType* const enump = loopEnumType(stmt)) {
+    VType enumType;
+    if (loopEnumType(stmt, enumType)) {
         m_actualTypes.clear();
-        m_constTypes[stmt.loopVar] = *enump;
+        m_constTypes[stmt.loopVar] = enumType;
     } else {
         m_constTypes.erase(stmt.loopVar);
     }
