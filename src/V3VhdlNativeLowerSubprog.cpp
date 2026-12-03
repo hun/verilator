@@ -4058,13 +4058,26 @@ AstNodeStmt* Lowering::lowerProcIf(const Stmt& stmt, std::size_t branchIndex,
         fallsThroughp = false;
         return nullptr;
     }
-    bool thenFalls = true;
-    AstNodeStmt* const thensp = lowerProcChainWithTail(branch.second, tail, thenFalls);
     if (!condp) {
         // The final else has no condition, so its statements are appended as they are
-        fallsThroughp = thenFalls;
-        return thensp;
+        return lowerProcChainWithTail(branch.second, tail, fallsThroughp);
     }
+    // A static condition picks its branch before it is lowered: a branch that cannot run
+    // may hold an out-of-range slice, a run-time check (IEEE 1076-2008 8.5)
+    if (AstConst* const foldedp = foldStatic(condp)) {
+        const bool decided = foldedp->num().width() == 1 && !foldedp->num().isFourState();
+        const bool taken = decided && foldedp->num().toUInt() != 0;
+        foldedp->deleteTree();
+        if (decided) {
+            condp->deleteTree();
+            if (taken) return lowerProcChainWithTail(branch.second, tail, fallsThroughp);
+            return branchIndex + 1 < stmt.branches.size()
+                       ? lowerProcIf(stmt, branchIndex + 1, tail, fallsThroughp)
+                       : lowerProcChain(tail, 0, fallsThroughp);
+        }
+    }
+    bool thenFalls = true;
+    AstNodeStmt* const thensp = lowerProcChainWithTail(branch.second, tail, thenFalls);
     bool elseFalls = true;
     AstNodeStmt* elsesp = nullptr;
     if (branchIndex + 1 < stmt.branches.size()) {
