@@ -622,7 +622,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     // any body, and an instance emits its specification directly before its body.
     if (pkg.isBody) {
         importPackage(pubName);
-        // The specification's use clauses reach the body as well (IEEE 1076-2008 12.5),
+        // The specification's use clauses reach the body as well (IEEE 1076-2008 12.4, 12.1),
         // and the specification publishes no imported names for the body to pick up
         const auto specIt = m_packagesp->packages.find(pubName);
         if (specIt != m_packagesp->packages.end()) {
