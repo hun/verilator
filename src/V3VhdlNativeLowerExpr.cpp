@@ -2428,9 +2428,21 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn
     AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
     if (!valuep) return nullptr;
     int64_t width = 0;
+    if (!staticIntFold(argsp[1], width)) {
+        // numeric_std also declares resize with a second operand of the result's own
+        // vector type, `resize(x, size_res)`, which takes that operand's length
+        // (IEEE 1076-2008 16.8.5)
+        VType sizeRes;
+        if (fn != "resize" || !typeOfDesignator(*argsp[1], sizeRes) || !sizeRes.isVector()) {
+            unsupportedError(flp, "non-static width in '" + fn + "'");
+            valuep->deleteTree();
+            return nullptr;
+        }
+        width = sizeRes.width;
+    }
     // A static result width is static whatever its size; MAX_TYPE_WIDTH is the largest
     // vector the model holds
-    if (!staticIntFold(argsp[1], width) || width <= 0 || width > MAX_TYPE_WIDTH) {
+    if (width <= 0 || width > MAX_TYPE_WIDTH) {
         unsupportedError(flp, "non-static width in '" + fn + "'");
         valuep->deleteTree();
         return nullptr;

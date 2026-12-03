@@ -137,12 +137,37 @@ void orderVisit(const std::string& name,
     if (entityIt != byName.end()) order.push_back(entityIt->second);
 }
 
+//! The packages the IEEE library's predefined contexts make visible (IEEE 1076-2008 16.8)
+std::vector<vhdlnative::UseClause> ieeeContextUses(const std::string& name) {
+    std::vector<vhdlnative::UseClause> uses;
+    const auto add = [&uses](const char* pkg) {
+        vhdlnative::UseClause use;
+        use.lib = "ieee";
+        use.pkg = pkg;
+        uses.push_back(std::move(use));
+    };
+    if (name == "ieee_std_context") {
+        add("std_logic_1164");
+        add("numeric_std");
+    } else if (name == "ieee_bit_context") {
+        add("numeric_bit");
+    }
+    return uses;
+}
+
 //! Append the uses of a context declaration, following nested context references
 void appendContextUses(const std::string& name,
                        const std::map<std::string, const vhdlnative::ContextUnit*>& contexts,
                        std::set<std::string>& visiting, std::vector<vhdlnative::UseClause>& uses) {
     const auto it = contexts.find(name);
-    if (it == contexts.end()) return;  // An unknown context is left for the unit to report
+    if (it == contexts.end()) {
+        // The IEEE library's contexts are predefined, so a unit names them without
+        // declaring them; any other unknown context is left for the unit to report
+        for (vhdlnative::UseClause& use : ieeeContextUses(name)) {
+            uses.push_back(std::move(use));
+        }
+        return;
+    }
     if (!visiting.insert(name).second) return;  // VHDL forbids a context cycle
     for (const auto& use : it->second->uses) uses.push_back(use);
     for (const std::string& nested : it->second->contextNames) {

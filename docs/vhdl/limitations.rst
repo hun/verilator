@@ -97,7 +97,10 @@ source locations in diagnostics, and ``.vhd``/``.vhdl`` extension detection are
 supported. ``--top-module`` selects the top entity.
 
 A context clause applies to one design unit and to that entity's architectures,
-as in a VHDL analyzer. The types of the IEEE packages ``std_logic_1164``,
+as in a VHDL analyzer. The IEEE library's predefined contexts
+``ieee.ieee_std_context`` (``std_logic_1164`` and ``numeric_std``) and
+``ieee.ieee_bit_context`` (``numeric_bit``) are recognized (IEEE 1076-2008 16.8).
+The types of the IEEE packages ``std_logic_1164``,
 ``numeric_std``, ``numeric_bit`` and ``std_logic_arith`` are visible only where
 a use clause, a use clause naming that one type, or a selected name such as
 ``ieee.std_logic_1164.std_logic`` makes them so; otherwise the type is refused
