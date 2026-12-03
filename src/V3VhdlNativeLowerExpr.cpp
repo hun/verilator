@@ -2755,24 +2755,13 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
     VType operandType;
     const bool vectorOperand
         = typeOfDesignator(*expr.args[0], operandType) && operandType.isVector();
-    // An operand that is itself a conversion, or a call whose return type is
-    // unconstrained, has no width of its own: it takes this conversion's context
-    bool operandNeedsContext = false;
-    if (expr.args[0]->kind == Expr::INDEX && expr.args[0]->a) {
-        const std::string& callee = expr.args[0]->a->text;
-        operandNeedsContext = isConversion(callee);
-        if (!operandNeedsContext && m_subprograms.count(callee)) {
-            for (const SubprogramDecl* const subp : visibleSubprograms(callee)) {
-                const std::string& retMark = subp->returnType.mark;
-                const bool unconstrainedRet
-                    = (retMark == "std_logic_vector" || retMark == "std_ulogic_vector"
-                       || retMark == "bit_vector" || retMark == "unsigned" || retMark == "signed"
-                       || retMark == "u_unsigned" || retMark == "u_signed" || retMark == "string")
-                      && !subp->returnType.hasRange && subp->returnType.constraintMark.empty();
-                if (unconstrainedRet) operandNeedsContext = true;
-            }
-        }
-    }
+    // A nested conversion takes this conversion's context for its run-time width. A
+    // function call does not, even one whose return type is unconstrained: the type of a
+    // conversion's operand is determined as a complete context, independent of the target
+    // type, so the target may not choose which overload the call denotes (IEEE 1076-2008
+    // 9.3.6, 12.5)
+    const bool operandNeedsContext = expr.args[0]->kind == Expr::INDEX && expr.args[0]->a
+                                     && isConversion(expr.args[0]->a->text);
     AstNodeExpr* valuep = (!vectorOperand && evalInt(*expr.args[0], folded))
                               ? makeIntConst(flp, folded)
                               : lowerExpr(*expr.args[0], operandNeedsContext ? contextp : nullptr);
