@@ -67,8 +67,10 @@ returned value. This is an extension that GHDL accepts only with ``-frelaxed``, 
 should be an object or a type.
 
 The attributes ``'pos``, ``'val``, ``'succ``, ``'pred``, ``'leftof`` and ``'rightof`` apply to
-integer types, and all but the last two to enumeration types. ``'value`` and ``'image`` of a
-run-time value are refused.
+integer types, and all but the last two to enumeration types. ``'value`` of a run-time value is
+refused. ``'image`` of a run-time value is printed in a ``report`` message for an integer, an
+enumeration, a Boolean, ``bit``, ``std_logic`` and ``std_ulogic``; a character's is refused.
+Elsewhere, only a constant argument folds, and a run-time one is refused.
 
 An external name, ``<< signal dut.accum : std_logic_vector(7 downto 0) >>``, reads an
 object of an instance. The path starts at this unit, as ``dut.accum`` or ``.top.dut.accum``,

@@ -2164,8 +2164,8 @@ AstNodeExpr* Lowering::lowerEnumImage(const Expr& expr, const VType& type) {
     return resultp;
 }
 
-//! Appends the text of a report message built from literals, `&` and integer'image to the
-//! format string, with each integer as an argument; any other part prints as `?`
+//! Appends the text of a report message built from literals, `&` and an 'image to the
+//! format string, with each value as an argument; any other part prints as `?`
 void Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp) {
     switch (expr.kind) {
     case Expr::STRING_LIT: {
@@ -2188,33 +2188,62 @@ void Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             return;
         }
         break;
-    case Expr::ATTR:
-        if (expr.text == "image" && expr.args.size() == 1 && expr.a && expr.a->kind == Expr::NAME
-            && (expr.a->text == "integer" || expr.a->text == "natural"
-                || expr.a->text == "positive")) {
-            VType intT = intType(expr.flp);
-            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
+    case Expr::ATTR: {
+        if (expr.text != "image" || expr.args.size() != 1 || !expr.a
+            || expr.a->kind != Expr::NAME) {
+            break;
+        }
+        TypeSpec spec;
+        spec.flp = expr.flp;
+        spec.mark = expr.a->text;
+        VType type;
+        if (!formalType(spec, type)) break;
+        // The value as written: the decimal of an integer, the literal of a Boolean,
+        // enumeration or logic value, IEEE 1076-2008 16.2.2
+        if (type.kind == VType::INT) {
+            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
             if (valuep) {
                 fmt += "%0d";
                 argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
-                return;
             }
+            return;
         }
-        if (expr.text == "image" && expr.args.size() == 1 && expr.a
-            && expr.a->kind == Expr::NAME) {
-            TypeSpec spec;
-            spec.flp = expr.flp;
-            spec.mark = expr.a->text;
-            VType type;
-            if (formalType(spec, type) && type.kind == VType::ENUM) {
-                if (AstNodeExpr* const textp = lowerEnumImage(expr, type)) {
-                    fmt += "%s";
-                    argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
-                    return;
-                }
+        if (type.kind == VType::ENUM) {
+            if (AstNodeExpr* const textp = lowerEnumImage(expr, type)) {
+                fmt += "%s";
+                argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, textp);
             }
+            return;
         }
-        break;
+        // A one-bit logic value images as its literal in apostrophes, a Boolean as its name
+        if ((type.kind == VType::LOGIC || type.kind == VType::BIT) && type.width == 1) {
+            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
+            if (!valuep) return;
+            const bool boolean = type.typeName == "boolean";
+            const auto textOf = [&](const char* text) -> AstNodeExpr* {
+                AstNodeExpr* const stringp
+                    = new AstCvtPackString{expr.flp, makeStringConst(expr.flp, text)};
+                stringp->dtypep(findBasic(expr.flp, VBasicDTypeKwd::STRING));
+                return stringp;
+            };
+            AstNodeExpr* const truep = textOf(boolean ? "true" : "'1'");
+            AstNodeExpr* const falsep = textOf(boolean ? "false" : "'0'");
+            AstConst* const onep
+                = new AstConst{expr.flp, V3Number{expr.flp, 1, static_cast<uint32_t>(1)}};
+            onep->dtypep(type.dtp);
+            AstNodeExpr* const eqp
+                = new AstEqCase{expr.flp, resizeExpr(valuep, type, expr.flp), onep};
+            eqp->dtypep(findBasic(expr.flp, VBasicDTypeKwd::LOGIC));
+            AstNodeExpr* const imagep = new AstCond{expr.flp, eqp, truep, falsep};
+            imagep->dtypep(truep->dtypep());
+            fmt += "%s";
+            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, imagep);
+            return;
+        }
+        // Refuse rather than print a placeholder, e.g. a character's 256 possible texts
+        unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
+        return;
+    }
     default: break;
     }
     fmt += '?';
