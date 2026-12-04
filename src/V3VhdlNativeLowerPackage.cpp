@@ -272,10 +272,10 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
                 return self(*valueType.elemp, self);
             }
             if (valueType.kind != VType::RECORD) return false;
-            return std::any_of(
-                valueType.fields.begin(), valueType.fields.end(), [&self](const VField& field) {
-                    return field.width == 0 || (field.type && self(*field.type, self));
-                });
+            const std::vector<VField>& fields = valueType.fields.data();
+            return std::any_of(fields.begin(), fields.end(), [&self](const VField& field) {
+                return field.width == 0 || (field.type && self(*field.type, self));
+            });
         };
         if (init.kind == Expr::AGG_POSITIONAL && unsizedRecord(constType, unsizedRecord)) {
             unsupportedError(flp, "constant of a record with an unconstrained element");

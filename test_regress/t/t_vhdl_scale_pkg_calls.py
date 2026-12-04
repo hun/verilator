@@ -45,7 +45,8 @@ def gen(filename, n):
             fh.write("  signal s{} : unsigned(7 downto 0);\n".format(i))
         fh.write("begin\n")
         for i in range(n):
-            fh.write("  s{} <= f{}({});\n".format(i, i, 'a' if i == 0 else 's{}'.format(i - 1)))
+            argument = 'a' if i == 0 else 's{}'.format(i - 1)
+            fh.write("  s{0} <= f{0}({1});\n".format(i, argument))
         fh.write("  y <= s{};\nend architecture;\n".format(n - 1))
 
 

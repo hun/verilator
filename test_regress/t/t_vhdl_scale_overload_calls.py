@@ -34,10 +34,10 @@ def gen(filename, n):
         fh.write("  function g(x : unsigned) return unsigned is"
                  " begin return x + 1; end function;\n")
         for i in range(n):
-            fh.write("  function g(x : r{}) return unsigned is"
-                     " begin return x.v + {}; end function;\n".format(i, i % 256))
+            fh.write("  function g(x : r{0}) return unsigned is"
+                     " begin return x.v + {1}; end function;\n".format(i, i % 256))
         for i in range(n):
-            fh.write("  signal s{} : r{};\n".format(i, i))
+            fh.write("  signal s{0} : r{0};\n".format(i))
         fh.write("begin\n")
         fh.write("  s0.v <= g(a);\n")
         for i in range(1, n):

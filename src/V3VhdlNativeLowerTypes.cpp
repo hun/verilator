@@ -930,7 +930,7 @@ bool Lowering::rejectUnmodelledObject(const VType& type, FileLine* flp, bool all
         }
         if (nested.isVector() && nested.elemp) return self(*nested.elemp, self, depth + 1);
         if (nested.kind == VType::RECORD) {
-            for (const VField& field : nested.fields) {
+            for (const VField& field : nested.fields.data()) {
                 if (field.type && self(*field.type, self, depth + 1)) return true;
             }
         }
@@ -1076,7 +1076,7 @@ bool Lowering::registerViewType(const TypeDecl& decl, VType& type) {
         }
     }
     if (failed) return false;
-    for (const VField& field : type.fields) {
+    for (const VField& field : type.fields.data()) {
         if (listed.count(field.name)) continue;
         flp->v3error("VHDL: view '" + decl.spelling + "' does not list element '" + field.name
                      + "'.");
@@ -1833,7 +1833,7 @@ void Lowering::completeRecordType(TypeSpec& spec, const Expr& init) {
         if (choices.size() != 1 || !choices[0] || choices[0]->kind != Expr::NAME) continue;
         const std::string& fieldName = choices[0]->text;
         const VField* fieldp = nullptr;
-        for (const VField& candidate : rec.fields) {
+        for (const VField& candidate : rec.fields.data()) {
             if (candidate.name == fieldName) fieldp = &candidate;
         }
         if (!fieldp || !fieldp->type || fieldp->type->width != 0) continue;

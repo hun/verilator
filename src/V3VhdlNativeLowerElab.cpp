@@ -902,7 +902,7 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
                 if (type.kind == VType::BIT || type.kwd == VBasicDTypeKwd::BIT) return true;
                 if (type.isVector() && type.elemp) return self(*type.elemp, self);
                 if (type.kind == VType::RECORD) {
-                    for (const VField& field : type.fields) {
+                    for (const VField& field : type.fields.data()) {
                         if (self(*field.type, self)) return true;
                     }
                 }
@@ -2010,7 +2010,7 @@ bool Lowering::deriveRecordBounds(const EntityUnit& entity, const Concurrent& co
             seen[field] = true;
             if (baseType.fields[field].width != 0) continue;
             const VField* actualp = nullptr;
-            for (const VField& f : actualType.fields) {
+            for (const VField& f : actualType.fields.data()) {
                 if (f.name == baseType.fields[field].name) actualp = &f;
             }
             if (!actualp || !actualp->type || !actualp->type->isVector()) {

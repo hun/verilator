@@ -224,8 +224,9 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     const bool aggregateOperand
         = expr.a->kind == Expr::AGG_POSITIONAL || expr.a->kind == Expr::AGG_NAMED;
     const auto unconstrainedRecord = [](const VType& type) {
+        const std::vector<VField>& fields = type.fields.data();
         return type.kind == VType::RECORD
-               && std::any_of(type.fields.begin(), type.fields.end(),
+               && std::any_of(fields.begin(), fields.end(),
                               [](const VField& field) { return field.width == 0; });
     };
     AstNodeExpr* valuep = nullptr;
@@ -642,7 +643,7 @@ AstNodeExpr* Lowering::lowerOthersAssociation(FileLine* flp, const Expr& expr,
         // Every element of the record takes the value: a named aggregate of all of them
         Expr named{Expr::AGG_NAMED};
         named.flp = flp;
-        for (const VField& field : contextp->fields) {
+        for (const VField& field : contextp->fields.data()) {
             auto choice = std::make_unique<Expr>(Expr::NAME);
             choice->flp = flp;
             choice->text = field.name;
@@ -4532,7 +4533,7 @@ void Lowering::fillAggregateOthers(const VType& type, std::vector<AggregateSegme
     // Fill the elements no association names: a record fills whole fields, an array
     // element-sized pieces
     if (type.kind == VType::RECORD && othersValuep) {
-        for (const VField& field : type.fields) {
+        for (const VField& field : type.fields.data()) {
             const bool covered
                 = std::any_of(segments.begin(), segments.end(), [&](const AggregateSegment& seg) {
                       return field.offset >= seg.offset && field.offset < seg.offset + seg.width;
@@ -4594,10 +4595,11 @@ AstNodeExpr* Lowering::lowerAggregateSegment(FileLine* flp, const VType& type,
     if (segment.width == type.elemWidth && type.kind == VType::ARRAY && type.elemp) {
         segType = *type.elemp;
     } else if (type.kind == VType::RECORD) {
+        const std::vector<VField>& fields = type.fields.data();
         const auto fieldIt
-            = std::find_if(type.fields.begin(), type.fields.end(),
+            = std::find_if(fields.begin(), fields.end(),
                            [&](const VField& field) { return field.offset == segment.offset; });
-        if (fieldIt != type.fields.end()) segType = *fieldIt->type;
+        if (fieldIt != fields.end()) segType = *fieldIt->type;
     }
     if (segType.dtp == nullptr) {
         segType = type.kind == VType::RECORD

@@ -32,8 +32,8 @@ def gen(filename, n):
             fh.write("  signal s{} : unsigned(7 downto 0) := (others => '0');\n".format(i))
         fh.write("begin\n")
         for i in range(n):
-            fh.write("  p{}: process(clk) begin if rising_edge(clk) then"
-                     " s{} <= s{} + a; end if; end process;\n".format(i, i, max(i - 1, 0)))
+            fh.write("  p{0}: process(clk) begin if rising_edge(clk) then"
+                     " s{0} <= s{1} + a; end if; end process;\n".format(i, max(i - 1, 0)))
         fh.write("  y <= s{};\nend architecture;\n".format(n - 1))
 
 

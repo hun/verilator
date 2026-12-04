@@ -1859,7 +1859,7 @@ class Lowering final {
         if (type.isVector()) return type.elemp && isResolvedType(*type.elemp);
         if (type.kind == VType::RECORD) {
             if (type.fields.empty()) return false;
-            for (const VField& field : type.fields) {
+            for (const VField& field : type.fields.data()) {
                 if (!isResolvedType(*field.type)) return false;
             }
             return true;

@@ -68,7 +68,6 @@ class VSharedList final {
     std::shared_ptr<Impl> m_implp;  // Null for an empty list
 
 public:
-    using const_iterator = typename Vect::const_iterator;
     VSharedList() = default;
     VSharedList(const VSharedList&) = default;
     VSharedList& operator=(const VSharedList&) = default;
@@ -99,14 +98,12 @@ public:
         const auto found = m_implp->index.find(key);
         return found == m_implp->index.end() ? -1 : found->second;
     }
-    const_iterator begin() const { return vect().begin(); }
-    const_iterator end() const { return vect().end(); }
-    std::size_t size() const { return vect().size(); }
-    bool empty() const { return vect().empty(); }
-    const T& operator[](std::size_t index) const { return vect()[index]; }
-
-private:
-    const Vect& vect() const {
+    std::size_t size() const { return data().size(); }
+    bool empty() const { return data().empty(); }
+    const T& operator[](std::size_t index) const { return data()[index]; }
+    //! The elements, shared with every copy and empty when none wrote any. Callers keep
+    //! the reference (and any iterator) for as long as they read, not across a mutate()
+    const Vect& data() const {
         static const Vect kEmpty;
         return m_implp ? m_implp->vect : kEmpty;
     }

@@ -39,8 +39,8 @@ def gen(filename, n):
             fh.write("  signal s{} : unsigned(7 downto 0);\n".format(i))
         fh.write("begin\n  s0 <= a;\n")
         for i in range(n):
-            fh.write("  u{}: entity work.sub generic map (K => 3)"
-                     " port map (i => s{}, o => s{});\n".format(i, i, i + 1))
+            fh.write("  u{0}: entity work.sub generic map (K => 3)"
+                     " port map (i => s{0}, o => s{1});\n".format(i, i + 1))
         fh.write("  y <= s{};\nend architecture;\n".format(n))
 
 
