@@ -2180,6 +2180,12 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
             = resolved && decl.type.hasRange && declType.isVector() && declType.length() == 0;
         if (decl.init && !nullRange) {
             initp = lowerExpr(*decl.init, resolved ? &declType : nullptr);
+        } else if (resolved && (declType.kind == VType::FILE || declType.kind == VType::LINE)) {
+            // A textio object has no node; only a subprogram that opens a file uses one
+            unsupportedError(
+                decl.flp,
+                "textio object in a subprogram whose file is not opened in its declaration");
+            return false;
         } else if (resolved) {
             initp = makeVectorConst(decl.flp, declType, 0);
         }
