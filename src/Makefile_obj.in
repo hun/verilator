@@ -383,6 +383,7 @@ RAW_OBJS_PCH_ASTNOMT = \
   V3VhdlNativeLowerProcess.o \
   V3VhdlNativeLowerStmt.o \
   V3VhdlNativeLowerSubprog.o \
+  V3VhdlNativeLowerTextio.o \
   V3VhdlNativeLowerTypes.o \
   V3VhdlNativeParse.o \
   V3VhdlParse.o \

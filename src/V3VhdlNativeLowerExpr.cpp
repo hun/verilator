@@ -557,6 +557,9 @@ AstNodeExpr* Lowering::lowerIndexedCall(FileLine* flp, const Expr& expr, const V
         if (expr.a->text == "rising_edge" || expr.a->text == "falling_edge") {
             return lowerEdgeCall(expr);
         }
+        if (expr.a->text == "endfile" && !m_subprograms.count("endfile")) {
+            return lowerEndfile(expr);
+        }
         // A user subprogram shadows a standard-package function of the same name
         if (m_subprograms.count(expr.a->text)) {
             const ExprP indexedp = indexOfNoFormalCall(expr);

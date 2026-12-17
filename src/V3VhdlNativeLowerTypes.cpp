@@ -2158,11 +2158,11 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         return true;
     }
     if (mark == "text" || mark == "line") {
-        // A textio type, existing only inside a subprogram that reads a file at
-        // elaboration, so it has no width and no node either
+        // A textio type has no width. A line is a run-time string and a file the integer
+        // descriptor of an open file
         out = VType{};
         out.kind = mark == "line" ? VType::LINE : VType::FILE;
-        out.dtp = nullptr;
+        out.dtp = findBasic(flp, mark == "line" ? VBasicDTypeKwd::STRING : VBasicDTypeKwd::INT);
         out.typeName = mark;
         return true;
     }

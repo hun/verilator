@@ -1692,6 +1692,21 @@ class Lowering final {
     //! The display type a report or an assert of this severity prints with
     static VDisplayType severityDisplayType(Stmt::Severity severity);
     AstNodeStmt* lowerReport(const Stmt& stmt);
+    //! std.textio (V3VhdlNativeLowerTextio.cpp)
+    static bool isTextioProcedure(const std::string& name);
+    AstVar* textioVar(FileLine* flp, const char* role, AstNodeDType* dtp);
+    AstVar* textioObject(const Expr& expr, VType::Kind kind, FileLine* flp);
+    bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
+                          bool left);
+    AstNodeStmt* lowerTextioCall(const Stmt& stmt, const std::string& name);
+    AstNodeStmt* lowerTextWrite(const Stmt& stmt, const Expr& call);
+    AstNodeStmt* lowerWriteline(const Stmt& stmt, const Expr& call);
+    AstNodeStmt* lowerReadline(const Stmt& stmt, const Expr& call);
+    AstNodeStmt* lowerTextRead(const Stmt& stmt, const Expr& call, bool hex);
+    AstNodeStmt* lowerFileOpenClose(const Stmt& stmt, const Expr& call, bool open);
+    AstNodeStmt* makeFileOpen(FileLine* flp, AstVar* filevarp, const Expr& nameExpr,
+                              const std::string& modeName);
+    AstNodeExpr* lowerEndfile(const Expr& expr);
     //! A failing assertion reports, and `severity failure` ends the run
     AstNodeStmt* lowerAssert(const Stmt& stmt);
     AstNodeStmt* assertBody(FileLine* flp, const Expr& condition, const Expr* messagep,

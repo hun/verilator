@@ -2181,7 +2181,7 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
         if (decl.init && !nullRange) {
             initp = lowerExpr(*decl.init, resolved ? &declType : nullptr);
         } else if (resolved && (declType.kind == VType::FILE || declType.kind == VType::LINE)) {
-            // A textio object has no node; only a subprogram that opens a file uses one
+            // A function is inlined as an expression, which has no place for a textio object
             unsupportedError(
                 decl.flp,
                 "textio object in a subprogram whose file is not opened in its declaration");

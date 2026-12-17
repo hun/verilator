@@ -203,6 +203,29 @@ VHDL implementation continues after it. A report or failing assertion of
 exits with a non-zero status. ``std.env.finish`` and ``std.env.stop`` both end
 the run with status zero; a status argument is ignored.
 
+Text output and files
+~~~~~~~~~~~~~~~~~~~~~
+
+``std.textio`` works in a process, and in a procedure it calls. A ``line`` variable is a
+run-time string and a ``text`` file declared in the process is the descriptor of an
+open file. ``write(l, v)`` appends the text ``std.textio`` prints for ``v``:
+an integer, a ``character``, a ``string``, a ``boolean`` (printed ``true`` or ``false``), a
+``bit`` or ``std_logic`` (its value) or a ``bit_vector`` or ``std_logic_vector``
+(its bits). The ``justified`` and ``field`` arguments are supported for everything
+but a bit or a vector. ``writeline`` prints a line to ``output`` or to a file and
+empties it.
+
+``file f : text open read_mode is "name";``, ``file_open(f, "name", mode)`` with
+``read_mode``, ``write_mode`` or ``append_mode``, ``file_close``, ``readline`` and
+``endfile`` read and write real files, relative to the directory the model runs in.
+``read`` takes an integer, a ``bit``, a ``std_logic`` or a vector from the front of
+a line after skipping blanks, and ``hread`` a vector whose width is a multiple of
+four. A character that is not ``1`` or ``H`` reads as 0, and the ``good`` argument is
+not supported. A file declared in an architecture or a package, a file passed to a
+subprogram, ``file_open`` with a status, ``read`` of a real or a string, ``hwrite``,
+``owrite``, ``oread`` and ``bwrite`` are refused. A ``std_logic`` value other than ``'0'`` and
+``'1'`` prints as its two-state value, as elsewhere in this model.
+
 Timing
 ~~~~~~
 
@@ -239,8 +262,8 @@ driver. ``V3Tristate`` combines output enables only.
 Not supported
 -------------
 
-These constructs are refused with a diagnostic: access, protected, file and
-``textio`` types; runtime ``'value`` and string parsing;
+These constructs are refused with a diagnostic: access and protected
+types, the ``textio`` forms listed above as refused; runtime ``'value`` and string parsing;
 physical objects and ``now``; arrays and records with real elements that
 are variables or signals; and the floating-point
 package ``float_pkg``;

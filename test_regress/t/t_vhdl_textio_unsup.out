@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:24:18: Unsupported: VHDL type 'file_open_status'.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:27:5: Unsupported: VHDL 'read' into this type.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:28:5: Unsupported: VHDL 'hread' into a value whose width is not a multiple of 4.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:29:5: Unsupported: VHDL 'hread' into an integer.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:30:5: Unsupported: VHDL 'file_open' with this argument list.
+%Error-UNSUPPORTED: t/t_vhdl_textio_unsup.vhdl:31:5: Unsupported: VHDL 'write' with a field width that is not a constant.
+%Error: Exiting due to

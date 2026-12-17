@@ -3496,6 +3496,10 @@ StmtP Parser::parseSequentialLoopOrJump(FileLine* flp, const std::string& label)
                 stmt->waitNames.push_back(nameTok.text);
                 if (!acceptSym(",")) break;
             }
+            if (acceptId("until")) {
+                stmt->value = parseExpr();
+                if (!stmt->value) return nullptr;
+            }
         } else if (isId("for")) {
             advance();
             stmt->delay = parseExpr();

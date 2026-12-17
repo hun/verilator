@@ -398,6 +398,16 @@ void Lowering::emitProcessDecls(const Process& process, std::set<std::string>& v
             m_scope[name.first] = VarInfo{varp, type};
             varNames.insert(name.first);
             m_variables.insert(name.first);
+            if (decl.kind == Decl::FILE) {
+                // `open mode is name` opens the file when the process starts
+                if (decl.init) {
+                    if (AstNodeStmt* const openp
+                        = makeFileOpen(decl.flp, varp, *decl.init, decl.fileMode)) {
+                        m_modp->addStmtsp(new AstInitialStatic{decl.flp, openp});
+                    }
+                }
+                continue;
+            }
             if (!decl.init) continue;
             AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
             AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);

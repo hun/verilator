@@ -1088,6 +1088,9 @@ AstNodeStmt* Lowering::lowerStmt(const Stmt& stmt) {
             && !m_subprograms.count(callee.text)) {
             return new AstFinish{stmt.flp};
         }
+        if (isTextioProcedure(callee.text) && !m_subprograms.count(callee.text)) {
+            return lowerTextioCall(stmt, callee.text);
+        }
         return lowerProcedureCall(*stmt.value, m_concurrentProc > 0);
     }
     if (stmt.kind == Stmt::RETURN) return lowerReturn(stmt);
@@ -1751,15 +1754,15 @@ bool Lowering::needsSequentialWaits(const Process& process) {
     countTimedWaits(process.body, seen, count);
     if (count > 1) return true;
     if (count == 0) return false;
-    // One wait is handled by the activation scheme only at the top level of the body
-    return std::none_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
-        return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitForever;
     // A wait on a signal list takes the sequential path, as the activation scheme
     // derives its sensitivity from a condition
     if (std::any_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
             return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitNames.empty();
         }))
         return true;
+    // One wait is handled by the activation scheme only at the top level of the body
+    return std::none_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
+        return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitForever;
     });
 }
 
