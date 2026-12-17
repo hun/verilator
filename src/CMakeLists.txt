@@ -368,6 +368,7 @@ set(COMMON_SOURCES
     V3Reloop.cpp
     V3Reorder.cpp
     V3Rtmd.cpp
+    V3RtmdOnDemand.cpp
     V3RtmdScoped.cpp
     V3Sampled.cpp
     V3Sched.cpp
@@ -381,6 +382,7 @@ set(COMMON_SOURCES
     V3SchedUtil.cpp
     V3SchedVirtIface.cpp
     V3Scope.cpp
+    V3SenExprBuilder.cpp
     V3Slice.cpp
     V3SolverBackend.cpp
     V3SolverSmt.cpp

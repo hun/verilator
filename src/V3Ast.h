@@ -987,8 +987,8 @@ public:
     AstNode* cloneTreePure(bool cloneNextLink) { return cloneTree(cloneNextLink, true); }
     bool gateTree() { return gateTreeIter(); }  // Is tree isGateOptimizable?
     inline bool sameTree(const AstNode* node2p) const;  // Does tree of this == node2p?
-    // Does tree of this == node2p?, not allowing non-isGateOptimizable
-    inline bool sameGateTree(const AstNode* node2p) const;
+    // Does tree of node1p == node2p?, nullptr ok, not allowing non-isGateOptimizable
+    static bool sameGateTree(const AstNode* node1p, const AstNode* node2p);
     void deleteTree();  // Always deletes the next link
     void checkTree() const VL_MT_STABLE {
         if (v3Global.opt.debugCheck()) checkTreeIter(backp());
@@ -1059,7 +1059,7 @@ public:
     virtual bool isUnlikely() const { return false; }
     // Is an IEEE system function (versus internally-generated)
     virtual bool isSystemFunc() const { return false; }
-    virtual int instrCount() const { return 0; }
+    virtual uint64_t instrCount() const { return 0; }
     // Iff node is identical to another node
     virtual bool isSame(const AstNode* samep) const {
         return type() == samep->type() && sameNode(samep);

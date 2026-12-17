@@ -48,6 +48,11 @@
         yylval.fl = CRELINE(); \
     } while (false)
 
+// yytext may start with whitespace kept by yymore() in a preceding `systemc_* section
+#define SYSC_DEPRECATED() \
+    yylval.fl->v3warn(DEPRECATED, \
+                      "'" << std::strrchr(yytext, '`') << "' is deprecated, use DPI instead.")
+
 #define STR \
     do { \
         const string str(yytext, yyleng); \
@@ -1043,8 +1048,8 @@ vnum    {vnum1}|{vnum2}|{vnum3}|{vnum4}|{vnum5}
   \"[^\"\\]*\"          { FL; yylval.strp = PARSEP->newString(yytext+1, yyleng-2);
                           return yaSTRING;
                         }
-  \"                    { yy_push_state(STRING); PARSEP->lexString().clear(); }
-  \"\"\"                { yy_push_state(QQQ); PARSEP->lexString().clear(); }
+  \"                    { FL_FWD; yy_push_state(STRING); PARSEP->lexString().clear(); }
+  \"\"\"                { FL; yy_push_state(QQQ); PARSEP->lexString().clear(); }
   {vnum}                {
                           /* "# 1'b0" is a delay value so must lex as "#" "1" "'b0" */
                           if (PARSEP->lexPrevToken()=='#') {
@@ -1091,33 +1096,27 @@ vnum    {vnum1}|{vnum2}|{vnum3}|{vnum4}|{vnum5}
                           yyleng = 0; yy_pop_state(); FL_BRK; yyterminate(); }
 <STRING>{crnl}          { FL; yylval.fl->v3error("Unterminated string");
                           FL_BRK; }
-<STRING>\\{crnl}        { PARSEP->lexFileline()->linenoInc(); }  /* IEEE 1800-2023 5.9: backslash-newline continuation is ignored */
-<STRING>\\.             { PARSEP->lexString().append(yytext, yyleng); }
+<STRING>\\{crnl}        { FL_FWD; }  /* IEEE 1800-2023 5.9: backslash-newline continuation is ignored */
+<STRING>\\.             { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
 <STRING>\"              { yy_pop_state();
-                          PARSEP->lexFileline()->forwardToken(PARSEP->lexString().data(),
-                                                              PARSEP->lexString().size(), true);
-                          PARSEP->lexFileline()->forwardToken("\"", 1, true);
                           FL; yylval.strp = PARSEP->newString(PARSEP->lexString());
                           return yaSTRING; }
-<STRING>{word}          { PARSEP->lexString().append(yytext, yyleng); }
-<STRING>.               { PARSEP->lexString().append(yytext, yyleng); }
+<STRING>{word}          { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
+<STRING>.               { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
 
   /************************************************************************/
   /* """ */
-<QQQ><<EOF>>            { FL; yylval.fl->v3error("EOF in unterminated \"\"\" string");
+<QQQ><<EOF>>            { yylval.fl->v3error("EOF in unterminated \"\"\" string");  /* At the opening quotes */
                           yyleng = 0; yy_pop_state(); FL_BRK; yyterminate(); }
-<QQQ>\\{crnl}           { PARSEP->lexFileline()->linenoInc(); }  /* IEEE 1800-2023 5.9: backslash-newline continuation is ignored */
-<QQQ>\\.                { PARSEP->lexString().append(yytext, yyleng); }
-<QQQ>\n                 { PARSEP->lexString().append(yytext, yyleng); }
+<QQQ>\\{crnl}           { FL_FWD; }  /* IEEE 1800-2023 5.9: backslash-newline continuation is ignored */
+<QQQ>\\.                { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
+<QQQ>\n                 { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
 <QQQ>\"\"\"             { yy_pop_state();
-                          PARSEP->lexFileline()->forwardToken(PARSEP->lexString().data(),
-                                                              PARSEP->lexString().size(), true);
-                          PARSEP->lexFileline()->forwardToken("\"\"\"", 3, true);
                           FL; yylval.strp = PARSEP->newString(PARSEP->lexString());
                           return yaSTRING; }
-<QQQ>\"                 { PARSEP->lexString().append(yytext, yyleng); }
-<QQQ>{word}             { PARSEP->lexString().append(yytext, yyleng); }
-<QQQ>.                  { PARSEP->lexString().append(yytext, yyleng); }
+<QQQ>\"                 { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
+<QQQ>{word}             { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
+<QQQ>.                  { FL_FWD; PARSEP->lexString().append(yytext, yyleng); }
 
   /************************************************************************/
   /* Attributes */
@@ -1231,13 +1230,13 @@ vnum    {vnum1}|{vnum2}|{vnum3}|{vnum4}|{vnum5}
 
   /* Verilator */
   /* See also V3ParseImp::preprocDumps() */
-  "`systemc_ctor"                       { FL_FWD; BEGIN SYSCCTOR; FL_BRK; }
-  "`systemc_dtor"                       { FL_FWD; BEGIN SYSCDTOR; FL_BRK; }
-  "`systemc_header"                     { FL_FWD; BEGIN SYSCHDR; FL_BRK; }
-  "`systemc_header_post"                { FL_FWD; BEGIN SYSCHDRP; FL_BRK; }
-  "`systemc_imp_header"                 { FL_FWD; BEGIN SYSCIMPH; FL_BRK; }
-  "`systemc_implementation"             { FL_FWD; BEGIN SYSCIMP; FL_BRK; }
-  "`systemc_interface"                  { FL_FWD; BEGIN SYSCINT; FL_BRK; }
+  "`systemc_ctor"                       { FL; SYSC_DEPRECATED(); BEGIN SYSCCTOR; FL_BRK; }
+  "`systemc_dtor"                       { FL; SYSC_DEPRECATED(); BEGIN SYSCDTOR; FL_BRK; }
+  "`systemc_header"                     { FL; SYSC_DEPRECATED(); BEGIN SYSCHDR; FL_BRK; }
+  "`systemc_header_post"                { FL; SYSC_DEPRECATED(); BEGIN SYSCHDRP; FL_BRK; }
+  "`systemc_imp_header"                 { FL; SYSC_DEPRECATED(); BEGIN SYSCIMPH; FL_BRK; }
+  "`systemc_implementation"             { FL; SYSC_DEPRECATED(); BEGIN SYSCIMP; FL_BRK; }
+  "`systemc_interface"                  { FL; SYSC_DEPRECATED(); BEGIN SYSCINT; FL_BRK; }
   "`verilator_config"                   { FL_FWD; BEGIN VLT; FL_BRK; }
   "`verilog"                            { FL_FWD; BEGIN PARSEP->lexKwdLastState(); FL_BRK; }
 
