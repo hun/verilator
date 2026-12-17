@@ -3304,7 +3304,11 @@ void Parser::parseProcess(Architecture& arch, FileLine* flp) {
             parseAliasInto(process.aliases);
             continue;
         }
-        if (skipFileDecl()) continue;
+        if (isId("file")) {
+            advance();
+            parseFileDeclInto(process.decls);
+            continue;
+        }
         unsupported("process declarative item '" + m_cur.text + "'");
         return;
     }

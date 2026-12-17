@@ -1642,10 +1642,7 @@ void Lowering::lowerWaitProcess(const Process& process) {
         // A bare wait suspends the process forever
         return;
     }
-    if (!ctx.waitp->value) {
-        unsupportedError(flp, "wait on a sensitivity list");
-        return;
-    }
+    UASSERT(ctx.waitp->value, "A wait on a signal list is lowered as a sequential wait");
     m_edges.clear();
     AstNodeExpr* const condp = lowerCond(*ctx.waitp->value);
     if (!condp) return;
@@ -1757,6 +1754,12 @@ bool Lowering::needsSequentialWaits(const Process& process) {
     // One wait is handled by the activation scheme only at the top level of the body
     return std::none_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
         return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitForever;
+    // A wait on a signal list takes the sequential path, as the activation scheme
+    // derives its sensitivity from a condition
+    if (std::any_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
+            return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitNames.empty();
+        }))
+        return true;
     });
 }
 
@@ -1789,13 +1792,15 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
         const std::vector<Edge> edges = m_edges;
         m_edges.clear();
         if (!condp) return nullptr;
-        itemsp = makeWaitSensitivity(*stmt.value, edges, flp, true);
-        if (!itemsp) {
+        // `wait on` names the sensitivity; a bare `wait until` takes it from the condition
+        if (stmt.waitNames.empty()) itemsp = makeWaitSensitivity(*stmt.value, edges, flp, true);
+        if (stmt.waitNames.empty() && !itemsp) {
             unsupportedError(flp, "wait statement without a sensitivity item");
             condp->deleteTree();
             return nullptr;
         }
-    } else {
+    }
+    if (!stmt.waitNames.empty()) {
         for (const std::string& name : stmt.waitNames) {
             AstVar* const varp = visibleVar(name);
             if (!varp) {
