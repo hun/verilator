@@ -129,6 +129,11 @@ nine-state resolution: two enabled drivers with different values resolve to 1,
 where VHDL produces ``'X'``. VHDL starts an object with no initializer at
 ``'U'`` or ``T'left``; the model starts it at 0 by default.
 
+The matching operators ``?=`` and ``?/=`` on two ``std_logic`` character literals fold from
+the table of IEEE 1076-2008 9.2.3, so ``'1' ?= 'W'`` is ``'X'``. At run time they compare the
+collapsed values, so an operand that is ``'X'``, ``'U'``, ``'W'`` or ``'Z'`` gives 0 or 1
+where VHDL gives ``'X'``.
+
 Verilator's reset randomization applies as for SystemVerilog. With
 :vlopt:`--x-initial` ``unique``, its default, running the model with
 ``+verilator+rand+reset+2`` starts vectors and ``std_logic`` signals that have

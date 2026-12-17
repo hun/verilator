@@ -198,9 +198,12 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     if (valueIt != m_constValues.end()) {
         const auto constTypeIt = m_constTypes.find(expr.text);
         if (constTypeIt != m_constTypes.end()) {
-            // An integer is 32-bit signed, so a negative value is not zero-extended
+            // An integer is 32-bit signed, so a negative value is not zero-extended; a
+            // 64-bit time keeps its full value
             if (constTypeIt->second.kind == VType::INT) {
-                value = static_cast<int32_t>(valueIt->second->num().toUInt());
+                value = constTypeIt->second.width == 64
+                            ? valueIt->second->num().toSQuad()
+                            : static_cast<int32_t>(valueIt->second->num().toUInt());
                 return true;
             }
             if (constTypeIt->second.kind == VType::ENUM) {

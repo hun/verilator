@@ -892,12 +892,14 @@ class Lowering final {
         return signedConst(constp);
     }
     //! A folded constant of the type recorded for its name: an enumeration literal for an
-    //! enumeration loop parameter, an integer otherwise
+    //! enumeration loop parameter, a 64-bit value for a time, an integer otherwise
     AstConst* makeNamedConst(FileLine* flp, const std::string& name, int64_t value) const {
         const auto typeIt = m_constTypes.find(name);
-        return typeIt != m_constTypes.end() && typeIt->second.kind == VType::ENUM
-                   ? makeEnumConst(flp, typeIt->second, value)
-                   : makeIntConst(flp, value);
+        if (typeIt == m_constTypes.end()) return makeIntConst(flp, value);
+        if (typeIt->second.kind == VType::ENUM) return makeEnumConst(flp, typeIt->second, value);
+        // A 64-bit integer, such as a time constant, is not narrowed to 32 bits
+        if (typeIt->second.width == 64) return makeTimeConst(flp, value);
+        return makeIntConst(flp, value);
     }
     AstConst* makeEnumConst(FileLine* flp, const VType& type, int64_t value) const {
         AstConst* const constp

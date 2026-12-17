@@ -1069,12 +1069,37 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
     return true;
 }
 
+//! Matching equality of two std_logic characters, as the bit it gives: '1', '0' or 'x'
+//! (IEEE 1076-2008 9.2.3). The four-state model has one unknown, so 'U', 'X', 'W' and 'Z'
+//! all give 'x', and only a literal pair can tell '-' apart from an unknown.
+static char matchingEqualityBit(char lhs, char rhs) {
+    if (lhs == '-' || rhs == '-') return '1';
+    const auto knownBit = [](char value) -> int {
+        if (value == '0' || value == 'L') return 0;
+        if (value == '1' || value == 'H') return 1;
+        return -1;
+    };
+    const int lhsBit = knownBit(lhs);
+    const int rhsBit = knownBit(rhs);
+    if (lhsBit < 0 || rhsBit < 0) return 'x';
+    return lhsBit == rhsBit ? '1' : '0';
+}
+
 AstNodeExpr* Lowering::lowerMatchingRelation(FileLine* flp, const Expr& expr,
                                              const std::string& op, BinaryOperands& ops) {
     AstNodeExpr*& lp = ops.lp;
     AstNodeExpr*& rp = ops.rp;
     VType& lt = ops.lt;
     VType& rt = ops.rt;
+    if (expr.a->kind == Expr::CHAR_LIT && expr.b->kind == Expr::CHAR_LIT) {
+        // Two literal characters fold on their own text, since their model values have
+        // lost the '-' that makes the match succeed
+        char bit = matchingEqualityBit(expr.a->charValue, expr.b->charValue);
+        if (op == "?/=" && bit != 'x') bit = bit == '1' ? '0' : '1';
+        lp->deleteTree();
+        rp->deleteTree();
+        return bitConst(flp, bit);
+    }
     if (lt.isInt() != rt.isInt()) {
         // As with the plain relational operator, an integer matches a vector of the
         // same value by taking on the vector's type.
