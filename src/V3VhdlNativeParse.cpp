@@ -2787,7 +2787,8 @@ void Parser::parseConcurrentSelectedAssign(FileLine* flp, Architecture& arch) {
         return;
     }
     while (true) {
-        ExprP value = parseExpr();
+        // An arm may hold the target rather than assign it
+        ExprP value = parseWaveformValue();
         if (!value) return;
         if (!expectId("when")) return;
         std::vector<ExprP> choices;

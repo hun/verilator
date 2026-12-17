@@ -1,0 +1,3 @@
+%Error-UNSUPPORTED: t/t_vhdl_unaffected_sel_unsup.vhdl:22:3: Unsupported: VHDL 'unaffected' with a high-impedance value in a selected assignment.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

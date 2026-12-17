@@ -2944,8 +2944,11 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     if (stmt.kind == Concurrent::SEL_ASSIGN) {
         AstNodeStmt* const casep = lowerSelected(stmt);
         if (!casep) return;
+        // A holding alternative makes the case a latch, as a conditional assignment is
+        const VAlwaysKwd kwd
+            = selectedHolds(stmt) ? VAlwaysKwd::ALWAYS_LATCH : VAlwaysKwd::CONT_ASSIGN;
         if (AstNodeStmt* const allp = takePendingFor(casep)) {
-            m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, allp});
+            m_modp->addStmtsp(new AstAlways{stmt.flp, kwd, nullptr, allp});
         }
         return;
     }
@@ -2963,6 +2966,13 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
     }
     AstNodeExpr* const lhsp = lowerDesignator(*stmt.target, true);
     if (!lhsp) return;
+    // A bare `x <= unaffected;` never assigns x. The target is lowered first, so its name
+    // is still checked.
+    if (stmt.kind == Concurrent::ASSIGN && stmt.waveform.empty()
+        && stmt.value->kind == Expr::UNAFFECTED) {
+        lhsp->deleteTree();
+        return;
+    }
     const VType ltype = typeOfTarget(*stmt.target, lhsp);
     // A whole null array is a no-op, and a zero-width assignment fails in V3Width
     if (ltype.isVector() && ltype.width == 0) {

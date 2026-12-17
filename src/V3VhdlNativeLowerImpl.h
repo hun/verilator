@@ -1805,6 +1805,8 @@ class Lowering final {
                                           AstNodeExpr* lhsp);
     bool concHasEdge(const Concurrent& conc) const;
     AstNodeStmt* lowerSelected(const Concurrent& conc);
+    //! True when an alternative is `unaffected`, so the target holds while it is selected
+    static bool selectedHolds(const Concurrent& conc);
     //! Lowered pieces of a selected assignment, shared by its conditional and case forms
     struct SelectedLowering final {
         FileLine* flp = nullptr;  // Source location
@@ -1825,6 +1827,7 @@ class Lowering final {
     };
     bool lowerSelectedValues(SelectedLowering& ctx);
     AstNodeStmt* lowerSelectedTristate(SelectedLowering& ctx);
+    AstNodeStmt* lowerSelectedLatch(SelectedLowering& ctx);
     AstNodeStmt* lowerSelectedCase(SelectedLowering& ctx);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);

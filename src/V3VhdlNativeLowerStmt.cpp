@@ -625,7 +625,23 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
         return nullptr;
     }
     if (!lowerSelectedValues(ctx)) return nullptr;
+    if (selectedHolds(conc)) {
+        if (ctx.tristate) {
+            unsupportedError(flp,
+                             "'unaffected' with a high-impedance value in a selected assignment");
+            ctx.deleteValues(0);
+            ctx.lhsp->deleteTree();
+            ctx.selectorp->deleteTree();
+            return nullptr;
+        }
+        return lowerSelectedLatch(ctx);
+    }
     return ctx.tristate ? lowerSelectedTristate(ctx) : lowerSelectedCase(ctx);
+}
+
+bool Lowering::selectedHolds(const Concurrent& conc) {
+    return std::any_of(conc.choices.begin(), conc.choices.end(),
+                       [](const auto& choice) { return choice.second->kind == Expr::UNAFFECTED; });
 }
 
 //! Lower each alternative's value once, checking it against the target's type
@@ -635,6 +651,10 @@ bool Lowering::lowerSelectedValues(SelectedLowering& ctx) {
     // constant produced by a folded call, not only a literal in the source.
     ctx.values.reserve(conc.choices.size());
     for (const auto& alternative : conc.choices) {
+        if (alternative.second->kind == Expr::UNAFFECTED) {  // Holds the target: no value
+            ctx.values.push_back(nullptr);
+            continue;
+        }
         AstNodeExpr* valuep = lowerExpr(*alternative.second, &ctx.targetType);
         if (!valuep) {
             ctx.deleteValues(0);
@@ -718,6 +738,64 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
     }
     // The caller wraps this in the conditional-assignment always
     return new AstAssignW{flp, ctx.lhsp, restp};
+}
+
+//! Lower a selected assignment with a holding alternative as an if chain. Verilator reads
+//! a chain whose last branch holds, or has none, as a latch. A case whose choices cover
+//! the selector would have no latch, and always_latch would warn about it.
+AstNodeStmt* Lowering::lowerSelectedLatch(SelectedLowering& ctx) {
+    FileLine* const flp = ctx.flp;
+    const Concurrent& conc = *ctx.concp;
+    std::vector<AstNodeExpr*>& values = ctx.values;
+    AstNodeStmt* restp = nullptr;  // The branch when no choice is selected
+    bool hasOthers = false;
+    ChoiceCover covered;
+    bool bad = false;
+    for (std::size_t i = conc.choices.size(); i-- > 0;) {
+        AstNodeExpr* const valuep = values[i];
+        values[i] = nullptr;
+        AstNodeStmt* branchp;
+        if (valuep) {
+            branchp = new AstAssign{flp, ctx.lhsp->cloneTree(false), valuep};
+        } else {
+            branchp = new AstComment{flp, "unaffected"};
+        }
+        std::vector<AstConst*> cops;
+        WideRanges wide;
+        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selDtp, cops, &wide)) {
+            for (AstConst* const cop : cops) cop->deleteTree();
+            branchp->deleteTree();
+            if (restp) restp->deleteTree();
+            ctx.deleteValues(0);
+            ctx.lhsp->deleteTree();
+            ctx.selectorp->deleteTree();
+            return nullptr;
+        }
+        if (cops.empty() && wide.empty()) {  // The `others` alternative is the final branch
+            if (hasOthers) {
+                flp->v3error("VHDL: more than one 'others' choice in a selected assignment.");
+                bad = true;
+                branchp->deleteTree();
+            } else {
+                restp = branchp;
+            }
+            hasOthers = true;
+            continue;
+        }
+        if (!addChoiceValues(cops, covered, "selected assignment")) bad = true;
+        if (!addWideChoices(flp, wide, covered, "selected assignment")) bad = true;
+        AstNodeExpr* const condp = choiceCond(flp, ctx.selectorp, cops, wide);
+        restp = new AstIf{flp, condp, branchp, restp};
+    }
+    ctx.selectorp->deleteTree();
+    ctx.lhsp->deleteTree();
+    if (bad || (!hasOthers && !choicesComplete(ctx.selDtp, ctx.selectorType, covered))) {
+        flp->v3error("VHDL: selected assignment does not cover every value of its selector "
+                     "(IEEE 1076-2008 10.5.4, 10.9).");
+        if (restp) restp->deleteTree();
+        return nullptr;
+    }
+    return restp;
 }
 
 //! Lower a selected assignment without high-impedance values as a case statement

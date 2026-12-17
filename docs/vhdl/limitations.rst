@@ -94,6 +94,11 @@ to one case item per value, and a wider one lowers the statement to comparisons.
 sequential selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case
 statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4).
 
+An ``unaffected`` waveform holds its target. A bare ``x <= unaffected;`` never assigns ``x``. An
+``unaffected`` alternative of a concurrent selected assignment holds the target while that
+alternative is selected, as a latch; a selected assignment that also has a high-impedance value
+is refused, and so is an ``unaffected`` in a clocked conditional assignment.
+
 Library clauses, ``work`` as the default library, case-insensitive name lookup,
 source locations in diagnostics, and ``.vhd``/``.vhdl`` extension detection are
 supported. ``--top-module`` selects the top entity. A top entity's generics need defaults, as
