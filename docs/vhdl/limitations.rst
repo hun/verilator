@@ -96,7 +96,8 @@ statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4).
 
 Library clauses, ``work`` as the default library, case-insensitive name lookup,
 source locations in diagnostics, and ``.vhd``/``.vhdl`` extension detection are
-supported. ``--top-module`` selects the top entity.
+supported. ``--top-module`` selects the top entity. A top entity's generics need defaults, as
+``--top-module`` does not set a VHDL generic; one without a default is refused.
 
 A context clause applies to one design unit and to that entity's architectures,
 as in a VHDL analyzer. The IEEE library's predefined contexts

@@ -540,6 +540,23 @@ void elaborateEntities(EmitContext& ctx) {
     }
 }
 
+//! A top entity takes no generic map, so a generic without a default cannot be bound
+void reportUnboundTop(const vhdlnative::EntityUnit& entity) {
+    std::string generic;
+    for (const vhdlnative::GenericDecl& gen : entity.generics) {
+        if (!gen.init && !gen.names.empty()) {
+            generic = gen.names.front().second;
+            break;
+        }
+    }
+    entity.flp->v3error(
+        "VHDL: top entity '" + entity.spelling + "' "
+        + (generic.empty() ? "has a generic whose default does not elaborate"
+                           : "has generic '" + generic + "' without a default value")
+        + ". --top-module does not set VHDL generics; give it a default, or instantiate it "
+          "under a wrapper entity.");
+}
+
 //! Report unelaborated entities and remove the base modules no instance binds to
 void finishElaboration(EmitContext& ctx) {
     for (const vhdlnative::Architecture& arch : ctx.library.archs) {
@@ -547,8 +564,14 @@ void finishElaboration(EmitContext& ctx) {
             arch.flp->v3error("VHDL architecture does not name a declared entity.");
         }
     }
-    // An entity whose generics have no defaults elaborates only through instances
+    // An entity whose generics have no defaults elaborates only through instances, so it
+    // cannot be the requested top
+    const std::string topName = VString::downcase(v3Global.opt.topModule());
     for (const vhdlnative::EntityUnit* const entityp : ctx.unelaborated) {
+        if (entityp->name == topName) {
+            reportUnboundTop(*entityp);
+            continue;
+        }
         const bool covered = vhdlnative::specializationCovers(ctx.design, entityp->name, false);
         if (covered) {
             // Only the specializations are referenced; the empty base would look like a top
