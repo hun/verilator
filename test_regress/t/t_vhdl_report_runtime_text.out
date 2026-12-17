@@ -1,0 +1,11 @@
+[0] -Info: t_vhdl_report_runtime_text.vhdl:45: t_vhdl_report_runtime_text: one var
+[0] -Info: t_vhdl_report_runtime_text.vhdl:46: t_vhdl_report_runtime_text: two sig!
+[0] -Info: t_vhdl_report_runtime_text.vhdl:47: t_vhdl_report_runtime_text: three false true
+[0] -Info: t_vhdl_report_runtime_text.vhdl:48: t_vhdl_report_runtime_text: four z'z'
+[0] -Info: t_vhdl_report_runtime_text.vhdl:49: t_vhdl_report_runtime_text: five ec
+[0] -Info: t_vhdl_report_runtime_text.vhdl:50: t_vhdl_report_runtime_text: six 42 42
+[0] -Info: t_vhdl_report_runtime_text.vhdl:51: t_vhdl_report_runtime_text: var
+[0] -Info: t_vhdl_report_runtime_text.vhdl:52: t_vhdl_report_runtime_text: seven mm42
+[0] -Info: t_vhdl_report_runtime_text.vhdl:53: t_vhdl_report_runtime_text: eight MM A5 0101
+[0] -Info: t_vhdl_report_runtime_text.vhdl:54: t_vhdl_report_runtime_text: nine	tabbed
+[1000] -Info: t_vhdl_report_runtime_text.vhdl:66: t_vhdl_report_runtime_text: ten custom2

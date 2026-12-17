@@ -2279,8 +2279,15 @@ bool Lowering::staticReportNameText(const std::string& name, std::string& text) 
     }
     const auto typeIt = m_constTypes.find(name);
     const auto valueIt = m_constValues.find(name);
-    if (typeIt == m_constTypes.end() || valueIt == m_constValues.end()
-        || typeIt->second.typeName != "character" || typeIt->second.width != 8) {
+    // A control character named by its ISO 646 name, such as LF, is a literal of type character
+    if (typeIt == m_constTypes.end()) {
+        const int code = controlCharacterCode(name);
+        if (code < 0) return false;
+        text = std::string(1, static_cast<char>(code));
+        return true;
+    }
+    if (valueIt == m_constValues.end() || typeIt->second.typeName != "character"
+        || typeIt->second.width != 8) {
         return false;
     }
     text = stringTextOfConst(valueIt->second);
@@ -2473,11 +2480,11 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, imagep);
             return true;
         }
-        // A character images as its own single character (IEEE 1076-2008 16.2.2)
+        // A character images as its literal, in apostrophes (IEEE 1076-2008 16.2.2)
         if (type.typeName == "character" && type.width == 8) {
             AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
             if (!valuep) break;
-            fmt += "%s";
+            fmt += "'%c'";
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
             return true;
         }
@@ -2486,8 +2493,26 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         return true;
     }
         break;
+    case Expr::INDEX: {
+        // The decimal digits of an integer, as integer'image gives them, unless a user
+        // subprogram of that name is called
+        if (!expr.a || expr.a->kind != Expr::NAME || expr.a->text != "to_string"
+            || expr.args.size() != 1 || !expr.args[0] || userDeclarationShadows(expr)) {
+            break;
+        }
+        VType type;
+        if (!actualType(*expr.args[0], type) || !type.isInt()) break;
+        VType intT = intType(expr.flp);
+        AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
+        if (!valuep) break;
+        fmt += "%0d";
+        argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
+        return true;
+    }
     default: break;
     }
+    // Any other part prints the text a textio write of it gives
+    if (appendWriteValue(expr, fmt, argsp, 0, false)) return true;
     if (!failp) failp = expr.flp;
     return false;
 }

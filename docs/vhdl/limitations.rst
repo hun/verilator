@@ -69,7 +69,7 @@ should be an object or a type.
 The attributes ``'pos``, ``'val``, ``'succ``, ``'pred``, ``'leftof`` and ``'rightof`` apply to
 integer types, and all but the last two to enumeration types. ``'value`` of a run-time value is
 refused. ``'image`` of a run-time value is printed in a ``report`` message for an integer, an
-enumeration, a Boolean, ``bit``, ``std_logic`` and ``std_ulogic``; a character's is refused.
+enumeration, a character, a Boolean, ``bit``, ``std_logic`` and ``std_ulogic``.
 Elsewhere, only a constant argument folds, and a run-time one is refused.
 
 An external name, ``<< signal dut.accum : std_logic_vector(7 downto 0) >>``, reads an
@@ -198,16 +198,20 @@ Assertions and reports
 
 ``assert`` and ``report`` syntax is accepted. Static assertions may be
 evaluated during elaboration. A report always lowers to a display. A message
-built from ``&`` prints each part's text: literals, ``'image`` of an integer
-or an enumeration value, and any part whose characters are fixed at
-elaboration, such as a string constant or generic, a character constant, a
-slice of a string constant and a call of a function of constants returning a
-string. A part whose text is only known at run time, such as a string variable
-or signal, is refused with an ``Unsupported`` diagnostic. A message that is
-one run-time value falls back to the text ``report`` (an assertion falls back
-to ``Assertion violation.``) without dropping the statement. The severity
-picks the printed prefix: a note is ``-Info``, a warning ``%Warning`` and an
-error ``%Error``, each with the time, file and line, as for a SystemVerilog
+built from ``&`` prints each part's text: literals, ``'image`` of an integer,
+an enumeration value, a character, a control character such as ``HT``, or a
+Boolean, and any part whose characters
+are fixed at elaboration, such as a string constant or generic, a character
+constant, a slice of a string constant and a call of a function of constants
+returning a string. A part whose text is only known at run time, such as a
+string variable or signal, a character or a call of a function returning a
+string, prints its text too, and the decimal digits of an integer's
+``to_string`` do as well. An enumeration's ``to_string`` of a run-time value
+is refused with an ``Unsupported`` diagnostic, and the message then falls back
+to the text ``report`` (an assertion to ``Assertion violation.``) without
+dropping the statement. The severity picks the printed prefix: a note is
+``-Info``, a warning ``%Warning`` and an error ``%Error``, each with the time,
+file and line, as for a SystemVerilog
 ``$info``, ``$warning`` and ``$error``. An error does not stop the run, as a
 VHDL implementation continues after it. A report or failing assertion of
 ``severity failure`` stops the run there like ``$fatal``, so the simulation

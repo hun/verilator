@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_report_runtime_text_unsup.vhdl:22:18: Unsupported: VHDL run-time text in a report message.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

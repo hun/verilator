@@ -1,0 +1,4 @@
+%Error-UNSUPPORTED: t/t_vhdl_report_enum_to_string_unsup.vhdl:23:20: Unsupported: VHDL 'to_string' of a value whose text length is not static.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_report_enum_to_string_unsup.vhdl:23:20: Unsupported: VHDL run-time text in a report message.
+%Error: Exiting due to

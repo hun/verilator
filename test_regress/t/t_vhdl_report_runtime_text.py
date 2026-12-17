@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a report message part of run-time text is unsupported
+# DESCRIPTION: Verilator: a report message prints run-time text parts
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -9,11 +9,11 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_report_runtime_text_unsup.vhdl'
+test.scenarios('simulator')
+test.top_filename = 't/t_vhdl_report_runtime_text.vhdl'
 
-test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
-          fails=True,
-          expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--language', 'vhdl', '--binary'])
+
+test.execute(expect_filename=test.golden_filename)
 
 test.passes()
