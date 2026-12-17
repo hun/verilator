@@ -3809,20 +3809,11 @@ AstNodeExpr* Lowering::lowerEnumAttr(FileLine* flp, const Expr& expr, const std:
         const int stepped = step == "succ" ? position + 1 : position - 1;
         return enumConst(stepped);
     }
-    // A run-time 'rightof or 'leftof is refused: its bound check below is not tied to the
-    // statement that reads the value, so it would fail where the value is never stepped
-    if (attribute == "succ" || attribute == "pred") {
-        const bool succ = attribute == "succ";
+    if (step == "succ" || step == "pred") {
+        const bool succ = step == "succ";
         AstNodeExpr* const atLimitp
             = new AstEq{flp, argp->cloneTree(false), enumConst(succ ? count - 1 : 0)};
         atLimitp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-        if (m_modp) {
-            // A dynamic argument can reach the end literal at run time, where VHDL
-            // requires a bound-check failure rather than a wrap
-            addRuntimeError(flp, atLimitp->cloneTree(false),
-                            "VHDL: '" + attribute + "' of the " + (succ ? "last" : "first")
-                                + " enumeration literal is outside the type");
-        }
         // Arithmetic on an enumeration type is not something the width pass accepts, so
         // step the position in the type's vector form and cast the result back
         AstNodeDType* const bitsDtp
@@ -3835,10 +3826,22 @@ AstNodeExpr* Lowering::lowerEnumAttr(FileLine* flp, const Expr& expr, const std:
         steppedp->dtypep(bitsDtp);
         AstNodeExpr* const steppedEnump = new AstCast{flp, steppedp, enumDtp};
         steppedEnump->dtypep(enumDtp);
-        AstCond* const resultp
-            = new AstCond{flp, atLimitp, enumConst(succ ? 0 : count - 1), steppedEnump};
+        AstCond* const resultp = new AstCond{flp, atLimitp->cloneTree(false),
+                                             enumConst(succ ? 0 : count - 1), steppedEnump};
         resultp->dtypep(enumDtp);
-        return resultp;
+        if (!m_modp) {
+            atLimitp->deleteTree();
+            return resultp;
+        }
+        // A dynamic argument can reach the end literal at run time, where VHDL requires a
+        // bound-check failure rather than a wrap. The check is part of the value, so it only
+        // runs where the value is read.
+        return new AstExprStmt{
+            flp,
+            makeRuntimeErrorStmt(flp, atLimitp,
+                                 "VHDL: '" + attribute + "' of the " + (succ ? "last" : "first")
+                                     + " enumeration literal is outside the type"),
+            resultp};
     }
     unsupportedError(flp, "enumeration attribute '" + attribute + "'");
     return nullptr;
@@ -3885,23 +3888,27 @@ AstNodeExpr* Lowering::lowerAttrWithArgs(FileLine* flp, const Expr& expr,
         argp = resizeExpr(argp, type, flp);
         const bool up = attribute == "succ" || (attribute == "rightof" && type.ascending)
                         || (attribute == "leftof" && !type.ascending);
-        if (m_modp) {
-            // The neighbour of the last value is outside the type, a bound-check failure
-            // in VHDL rather than a wrap
-            AstNodeExpr* const atLimitp
-                = new AstEq{flp, argp->cloneTree(false),
-                            makeIntConst(flp, up ? std::max(type.left, type.right)
-                                                 : std::min(type.left, type.right))};
-            atLimitp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
-            addRuntimeError(flp, atLimitp,
-                            "VHDL: '" + attribute + "' of the " + (up ? "last" : "first")
-                                + " value is outside the type");
-        }
+        AstNodeExpr* const atLimitp
+            = new AstEq{flp, argp->cloneTree(false),
+                        makeIntConst(flp, up ? std::max(type.left, type.right)
+                                             : std::min(type.left, type.right))};
+        atLimitp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
         AstNodeExpr* const resultp
             = up ? static_cast<AstNodeExpr*>(new AstAdd{flp, argp, makeIntConst(flp, 1)})
                  : static_cast<AstNodeExpr*>(new AstSub{flp, argp, makeIntConst(flp, 1)});
         resultp->dtypep(type.dtp);
-        return resultp;
+        if (!m_modp) {
+            atLimitp->deleteTree();
+            return resultp;
+        }
+        // The neighbour of the last value is outside the type, a bound-check failure in VHDL
+        // rather than a wrap. The check runs only where the value is read.
+        return new AstExprStmt{flp,
+                               makeRuntimeErrorStmt(flp, atLimitp,
+                                                    "VHDL: '" + attribute + "' of the "
+                                                        + (up ? "last" : "first")
+                                                        + " value is outside the type"),
+                               resultp};
     }
     unsupportedError(flp, "attribute '" + attribute + "' with arguments");
     return nullptr;

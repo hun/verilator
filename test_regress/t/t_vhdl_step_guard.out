@@ -1,0 +1,6 @@
+[1000] -Info: t_vhdl_step_guard.vhdl:28: t: enum guarded
+[1000] -Info: t_vhdl_step_guard.vhdl:33: t: integer guarded
+[1000] -Info: t_vhdl_step_guard.vhdl:39: t: rightof cc
+[1000] -Info: t_vhdl_step_guard.vhdl:41: t: leftof aa
+[1000] -Info: t_vhdl_step_guard.vhdl:44: t: int rightof 2
+[1000] -Info: t_vhdl_step_guard.vhdl:46: t: int leftof 0

@@ -67,8 +67,8 @@ returned value. This is an extension that GHDL accepts only with ``-frelaxed``, 
 should be an object or a type.
 
 The attributes ``'pos``, ``'val``, ``'succ``, ``'pred``, ``'leftof`` and ``'rightof`` apply to
-integer types, and all but the last two to enumeration types. ``'leftof`` and ``'rightof`` of an
-enumeration value take a constant argument only. ``'value`` of a run-time value is
+integer and enumeration types. The bound check of one of them on a run-time value is part of the
+value, so it only runs where the value is read. ``'value`` of a run-time value is
 refused. ``'image`` of a run-time value is printed in a ``report`` message for an integer, an
 enumeration, a character, a Boolean, ``bit``, ``std_logic`` and ``std_ulogic``, and written to a
 line for an enumeration. Elsewhere, only a constant argument folds, and a run-time one is refused.
