@@ -1696,8 +1696,6 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         return true;
     }
     if (!spec.constraintMark.empty()) {
-        // `t(open)` leaves the index range to the use site, which supplies the bounds
-        if (spec.constraintMark == "open") return true;
         const auto it = m_types.find(spec.constraintMark);
         if (it == m_types.end()) {
             flp->v3error("VHDL: unknown subtype '" + spec.constraintMark + "'.");

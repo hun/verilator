@@ -3761,7 +3761,11 @@ AstNodeExpr* Lowering::lowerEnumAttr(FileLine* flp, const Expr& expr, const std:
     if (attribute == "left" || attribute == "low") return enumConst(0);
     if (attribute == "right" || attribute == "high") return enumConst(count - 1);
     if (attribute == "length") return makeIntConst(flp, count);
-    // The remaining enumeration attributes are functions of one value
+    // The remaining enumeration attributes are functions of one value. An enumeration
+    // ascends, so 'rightof and 'leftof are its 'succ and 'pred.
+    const std::string step = attribute == "rightof"  ? "succ"
+                             : attribute == "leftof" ? "pred"
+                                                     : attribute;
     if (expr.args.size() != 1) {
         unsupportedError(flp, "enumeration attribute '" + attribute + "' without one argument");
         return nullptr;
@@ -3795,18 +3799,18 @@ AstNodeExpr* Lowering::lowerEnumAttr(FileLine* flp, const Expr& expr, const std:
         }
         return resizeExpr(argp, type, flp);
     }
-    if ((attribute == "succ" || attribute == "pred") && constArg) {
+    if ((step == "succ" || step == "pred") && constArg) {
         argp->deleteTree();
-        if ((attribute == "succ" && position == count - 1)
-            || (attribute == "pred" && position == 0)) {
-            flp->v3error("VHDL: '" + attribute + "' of the "
-                         + (attribute == "succ" ? "last" : "first")
+        if ((step == "succ" && position == count - 1) || (step == "pred" && position == 0)) {
+            flp->v3error("VHDL: '" + attribute + "' of the " + (step == "succ" ? "last" : "first")
                          + " enumeration literal is outside the type.");
             return nullptr;
         }
-        const int stepped = attribute == "succ" ? position + 1 : position - 1;
+        const int stepped = step == "succ" ? position + 1 : position - 1;
         return enumConst(stepped);
     }
+    // A run-time 'rightof or 'leftof is refused: its bound check below is not tied to the
+    // statement that reads the value, so it would fail where the value is never stepped
     if (attribute == "succ" || attribute == "pred") {
         const bool succ = attribute == "succ";
         AstNodeExpr* const atLimitp
@@ -3972,7 +3976,8 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     if (info.typeMark && expr.a->text == "character") {
         return lowerCharacterAttr(flp, expr, attribute, *info.typep);
     }
-    if (info.typep->kind == VType::ENUM) {
+    // An image has text, not a value, so it takes the argument path that folds it
+    if (info.typep->kind == VType::ENUM && attribute != "image") {
         return lowerEnumAttr(flp, expr, attribute, *info.typep);
     }
     const bool indexRange = isIndexRangeAttribute(attribute);

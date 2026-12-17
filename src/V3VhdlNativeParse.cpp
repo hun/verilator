@@ -1317,7 +1317,8 @@ void Parser::parseTypeSpec(TypeSpec& type) {
             if (ahead.kind == Token::SYM && ahead.text == ")") {
                 Token markTok2;
                 if (!takeId(markTok2)) return;
-                type.constraintMark = markTok2.text;
+                // `t(open)` leaves the index range unconstrained, as the plain mark does
+                if (markTok2.text != "open") type.constraintMark = markTok2.text;
                 expectSym(")");
                 markOnly = true;  // A chained group may still constrain an element
             }

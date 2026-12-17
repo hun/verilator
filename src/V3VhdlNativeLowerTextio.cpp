@@ -46,7 +46,18 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
         fmt += left ? staticFmt + padding : padding + staticFmt;
         return true;
     }
-    AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
+    // The image of an enumeration value is written from its literals (IEEE 1076-2008 16.2.2)
+    VType enumType;
+    bool enumImage = false;
+    if (expr.kind == Expr::ATTR && expr.text == "image" && expr.args.size() == 1 && expr.a
+        && expr.a->kind == Expr::NAME) {
+        TypeSpec markSpec;
+        markSpec.flp = flp;
+        markSpec.mark = expr.a->text;
+        enumImage = formalType(markSpec, enumType) && enumType.kind == VType::ENUM;
+    }
+    AstNodeExpr* const valuep
+        = enumImage ? lowerEnumImage(expr, enumType) : lowerExpr(expr, nullptr);
     if (!valuep) return false;
     VType type;
     if (!actualType(expr, type)) type = typeOfLowered(expr, valuep);
