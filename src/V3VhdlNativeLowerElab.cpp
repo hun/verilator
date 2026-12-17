@@ -2763,6 +2763,183 @@ void Lowering::emitLocalDecls(const std::vector<Decl>& decls, const std::vector<
     finishDeferredTypes();
 }
 
+//! The association of a block's generic or port at `position` in its clause, or the named
+//! one for `folded`. Positional associations come first, so the k-th one is at position k.
+static const PortAssoc* blockAssocFor(const std::vector<PortAssoc>& assocs, size_t position,
+                                      const std::string& folded) {
+    size_t positionalSeen = 0;
+    for (const PortAssoc& assoc : assocs) {
+        if (assoc.formal.empty()) {
+            if (positionalSeen++ == position) return &assoc;
+        } else if (assoc.formal == folded) {
+            return &assoc;
+        }
+    }
+    return nullptr;
+}
+
+//! Whether a block's associations bind only names it declares: `declared` names, of which
+//! `namedMatched` are named by an association
+static bool blockAssocsDeclared(const std::vector<PortAssoc>& assocs, size_t declared,
+                                size_t namedMatched) {
+    const size_t positionalCount = static_cast<size_t>(
+        std::count_if(assocs.begin(), assocs.end(),
+                      [](const PortAssoc& assoc) { return assoc.formal.empty(); }));
+    return positionalCount <= declared && namedMatched == assocs.size() - positionalCount;
+}
+
+bool Lowering::bindBlockGenericActuals(const Concurrent& conc,
+                                       std::map<std::string, int64_t>& values) {
+    size_t position = 0;
+    size_t namedMatched = 0;
+    for (const GenericDecl& gen : conc.generics) {
+        if (gen.isType || gen.isSubprogram) {
+            unsupportedError(gen.flp, "block generic that is a type or subprogram");
+            return false;
+        }
+        VType declared;
+        if (!resolveType(gen.type, declared) || !declared.isInt()) {
+            unsupportedError(gen.flp, "block generic that is not an integer");
+            return false;
+        }
+        for (const auto& name : gen.names) {
+            const PortAssoc* const assocp
+                = blockAssocFor(conc.genericAssociations, position++, name.first);
+            if (!assocp) continue;
+            if (!assocp->formal.empty()) ++namedMatched;
+            if (!assocp->actual) {
+                assocp->flp->v3error("VHDL: 'open' is not allowed on a generic association.");
+                return false;
+            }
+            if (!valueConforms(declared, *assocp->actual, "generic actual")) return false;
+            int64_t value = 0;
+            if (!evalInt(*assocp->actual, value)) {
+                // Lowering reports a name that is not declared, and returns nothing for it
+                if (AstNodeExpr* const lowp = lowerExpr(*assocp->actual, &declared)) {
+                    lowp->deleteTree();
+                    unsupportedError(assocp->flp, "block generic actual that is not static");
+                }
+                return false;
+            }
+            values[name.first] = value;
+        }
+    }
+    if (!blockAssocsDeclared(conc.genericAssociations, position, namedMatched)) {
+        conc.flp->v3error("VHDL: block binds a generic that it does not declare.");
+        return false;
+    }
+    return true;
+}
+
+void Lowering::hideOuterName(const std::string& folded) {
+    declareName(folded);
+    m_scope.erase(folded);
+    m_consts.erase(folded);
+    m_preConsts.erase(folded);
+    m_constValues.erase(folded);
+    m_constTypes.erase(folded);
+    m_enumConsts.erase(folded);
+    m_realConsts.erase(folded);
+    m_types.erase(folded);
+}
+
+bool Lowering::declareBlockGenerics(const Concurrent& conc,
+                                    const std::map<std::string, int64_t>& values) {
+    for (const GenericDecl& gen : conc.generics) {
+        VType declared;
+        resolveType(gen.type, declared);  // Known to be an integer type
+        for (const auto& name : gen.names) {
+            int64_t value = 0;
+            const auto valueIt = values.find(name.first);
+            if (valueIt != values.end()) {
+                value = valueIt->second;
+            } else if (!gen.init) {
+                gen.flp->v3error("VHDL: generic '" + name.second
+                                 + "' of block has no default value and no association.");
+                return false;
+            } else if (!evalInt(*gen.init, value)) {
+                unsupportedError(gen.flp, "block generic default that is not static");
+                return false;
+            }
+            hideOuterName(name.first);
+            m_consts[name.first] = value;
+            m_constTypes[name.first] = declared;
+        }
+    }
+    return true;
+}
+
+//! A port whose subtype has a written range, or names a constrained subtype, has that index
+//! range, so its actual must have the same length and range. An unconstrained port takes the
+//! actual's bounds, and is not checked here.
+bool Lowering::matchBlockPortRange(const PortDecl& port, const std::string& spelling,
+                                   const VType& actual) {
+    const auto namedIt = m_types.find(port.type.mark);
+    const bool named = namedIt != m_types.end() && !namedIt->second.unconstrainedBase;
+    if (!port.type.hasRange && port.type.constraintMark.empty() && !named) return true;
+    VType portType;
+    if (!resolveType(port.type, portType)) return false;
+    if (portType.kind != VType::VECTOR && portType.kind != VType::ARRAY) return true;
+    if (portType.length() != actual.length()) {
+        port.flp->v3error("VHDL: block port '" + spelling
+                          + "' does not have the length of its actual.");
+        return false;
+    }
+    if (portType.left != actual.left || portType.right != actual.right
+        || portType.ascending != actual.ascending) {
+        unsupportedError(port.flp, "block port '" + spelling
+                                       + "' whose index range differs from its actual");
+        return false;
+    }
+    return true;
+}
+
+bool Lowering::bindBlockPorts(const Concurrent& conc) {
+    // Every actual is resolved before any port name is declared, since a port may share the
+    // name of the signal its actual names
+    std::vector<std::pair<std::string, VarInfo>> ports;
+    size_t position = 0;
+    size_t namedMatched = 0;
+    for (const PortDecl& port : conc.ports) {
+        if (port.isView) {
+            unsupportedError(port.flp, "block view port");
+            return false;
+        }
+        for (const auto& name : port.names) {
+            const PortAssoc* const assocp
+                = blockAssocFor(conc.associations, position++, name.first);
+            if (!assocp || !assocp->actual) {
+                unsupportedError(port.flp, "block port '" + name.second + "' without an actual");
+                return false;
+            }
+            if (!assocp->formal.empty()) ++namedMatched;
+            const Expr& actual = *assocp->actual;
+            if (actual.kind != Expr::NAME || !assocp->formalMember.empty()
+                || assocp->hasFormalRange) {
+                unsupportedError(assocp->flp, "block port map that is not a whole signal");
+                return false;
+            }
+            const auto signalIt = m_scope.find(actual.text);
+            if (!signalIt) {
+                unsupportedError(assocp->flp, "block port map actual that is not a signal");
+                return false;
+            }
+            if (!matchBlockPortRange(port, name.second, signalIt->second.type)) return false;
+            ports.emplace_back(name.first, signalIt->second);
+        }
+    }
+    if (!blockAssocsDeclared(conc.associations, position, namedMatched)) {
+        conc.flp->v3error("VHDL: block binds a port that it does not declare.");
+        return false;
+    }
+    // The port is the actual itself, so it needs no driver and no delta cycle of its own
+    for (const auto& port : ports) {
+        hideOuterName(port.first);
+        m_scope[port.first] = port.second;
+    }
+    return true;
+}
+
 void Lowering::emitConcurrent(const Concurrent& conc) {
     const Concurrent& stmt = conc;
     if (stmt.kind == Concurrent::ASSERT) {
@@ -2826,9 +3003,17 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         return;
     }
     if (stmt.kind == Concurrent::BLOCK) {
+        // The header's actuals are written in the enclosing scope, so they are evaluated
+        // before the block's own names are declared
+        std::map<std::string, int64_t> genericValues;
+        if (!bindBlockGenericActuals(stmt, genericValues)) return;
         // A block's declarative items are visible to its statements only
         const ScopeSave saved = saveScope();
         const auto savedAliases = m_aliases;
+        if (!declareBlockGenerics(stmt, genericValues) || !bindBlockPorts(stmt)) {
+            restoreScope(saved);
+            return;
+        }
         registerSubprograms(stmt.subprograms, -1, true);
         for (const AliasDecl& alias : stmt.aliases) {
             if (!alias.hasSignature) registerAlias(alias);

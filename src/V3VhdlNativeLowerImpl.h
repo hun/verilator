@@ -1833,6 +1833,17 @@ class Lowering final {
     void emitGenerateFor(const Concurrent& stmt);
     void emitLocalDecls(const std::vector<Decl>& decls, const std::vector<TypeDecl>& types,
                         const char* prefix);
+    //! Values of a block's generic actuals, evaluated in the enclosing scope
+    bool bindBlockGenericActuals(const Concurrent& conc, std::map<std::string, int64_t>& values);
+    //! A name declared in a block hides the outer name it shares, in every table
+    void hideOuterName(const std::string& folded);
+    //! Declare a block's generics in its scope, taking unassociated ones from their defaults
+    bool declareBlockGenerics(const Concurrent& conc,
+                              const std::map<std::string, int64_t>& values);
+    //! Check a block port's index range against its actual, which the port then is
+    bool matchBlockPortRange(const PortDecl& port, const std::string& spelling, const VType& actual);
+    //! Resolve a block's port map to the actual signals, then name them in the block's scope
+    bool bindBlockPorts(const Concurrent& conc);
     //! Integer choice ranges too wide to expand to one constant per value, as (low, high)
     using WideRanges = std::vector<std::pair<int64_t, int64_t>>;
     //! The values the choices so far cover: expanded values and the wide ranges

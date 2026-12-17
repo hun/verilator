@@ -1,0 +1,9 @@
+%Error-UNSUPPORTED: t/t_vhdl_block_port_unsup.vhdl:37:15: Unsupported: VHDL block port map that is not a whole signal.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_block_port_unsup.vhdl:43:11: Unsupported: VHDL block port 'i' without an actual.
+%Error-UNSUPPORTED: t/t_vhdl_block_port_unsup.vhdl:51:15: Unsupported: VHDL block port map actual that is not a signal.
+%Error-UNSUPPORTED: t/t_vhdl_block_port_unsup.vhdl:57:11: Unsupported: VHDL block view port.
+%Error-UNSUPPORTED: t/t_vhdl_block_port_unsup.vhdl:64:15: Unsupported: VHDL block port map that is not a whole signal.
+%Error-UNSUPPORTED: t/t_vhdl_block_port_unsup.vhdl:71:11: Unsupported: VHDL block port 'i' whose index range differs from its actual.
+%Error-UNSUPPORTED: t/t_vhdl_block_port_unsup.vhdl:78:11: Unsupported: VHDL block port 'i' whose index range differs from its actual.
+%Error: Exiting due to

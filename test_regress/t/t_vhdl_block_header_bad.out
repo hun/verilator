@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_block_header_bad.vhdl:21:23: VHDL: unknown identifier 'c'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_block_header_bad.vhdl:27:14: VHDL: generic 'w' of block has no default value and no association.
+%Error: t/t_vhdl_block_header_bad.vhdl:32:3: VHDL: block binds a generic that it does not declare.
+%Error: t/t_vhdl_block_header_bad.vhdl:41:18: VHDL: 'open' is not allowed on a generic association.
+%Error: t/t_vhdl_block_header_bad.vhdl:47:11: VHDL: block port 'i' does not have the length of its actual.
+%Error: t/t_vhdl_block_header_bad.vhdl:53:3: VHDL: block binds a port that it does not declare.
+%Error: Exiting due to

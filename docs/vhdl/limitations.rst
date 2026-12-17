@@ -299,8 +299,15 @@ slicing it, is not modeled.
 These are parsed and then refused: a resolution function in a subtype indication (only
 ``resolved`` on ``std_ulogic`` is known), a ``wait`` with a timeout, a ``wait on`` part of a signal,
 several waveform elements in a sequential assignment, a delay in a conditional signal
-assignment, a block header with generics or ports, a generic subprogram, a generic package
-parameter, a package declared in a package, an incomplete type declaration and an allocator.
+assignment, a block generic that is not an integer, a block port that is not associated with a
+whole signal, a generic subprogram, a generic package parameter, a package declared in a package,
+an incomplete type declaration and an allocator.
+
+A block header may declare integer generics, each with a generic map actual or a default, and
+ports. A block port is the signal its actual names. A port whose subtype has a written range, or
+names a constrained subtype, must have the length and the index range of its actual, and is refused
+otherwise. An unconstrained port takes the bounds of its actual. Port modes are not enforced inside
+a block, so a block may assign to an ``in`` port.
 
 A sequential signal assignment may ``force`` a value onto a signal and ``release`` it
 again, ``s <= force '1';`` and ``s <= release;``. The forced value is the signal's value

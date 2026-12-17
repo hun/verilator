@@ -2949,9 +2949,31 @@ void Parser::parseConcurrentBlock(FileLine* flp, Architecture& arch) {
         return;
     }
     (void)acceptId("is");
-    if (isId("generic") || isId("port")) {
-        unsupported("block header with generics or ports");
-        return;
+    if (acceptId("generic")) {
+        parseGenericClauseInto(block->generics);
+        if (m_failed) return;
+        if (acceptId("generic")) {  // `generic map (...);` binds the generics
+            if (!expectId("map")) return;
+            parseAssocList(block->genericAssociations, "generic");
+            if (m_failed) return;
+            if (!acceptSym(";")) {
+                error("expected ';' after a block's generic map");
+                return;
+            }
+        }
+    }
+    if (acceptId("port")) {
+        parsePortClause(block->ports);
+        if (m_failed) return;
+        if (acceptId("port")) {  // `port map (...);` binds the ports
+            if (!expectId("map")) return;
+            parseAssocList(block->associations, "port");
+            if (m_failed) return;
+            if (!acceptSym(";")) {
+                error("expected ';' after a block's port map");
+                return;
+            }
+        }
     }
     while (!m_failed && !isId("begin") && !isId("end")) {
         if (isId("signal")) {

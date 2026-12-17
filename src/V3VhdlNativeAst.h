@@ -522,9 +522,11 @@ struct Concurrent final {
     ExprP delay;
     // ASSIGN: further waveform elements of a list, each with its own `after` delay
     std::vector<std::pair<ExprP, ExprP>> waveform;
-    std::vector<PortAssoc> associations;  // INSTANCE: port map associations
-    // INSTANCE: the `generic map` associations, formal names the generic constant
+    std::vector<PortAssoc> associations;  // INSTANCE and BLOCK: port map associations
+    // INSTANCE and BLOCK: the `generic map` associations, formal names the generic constant
     std::vector<PortAssoc> genericAssociations;
+    std::vector<GenericDecl> generics;  // BLOCK: the header's generic clause
+    std::vector<PortDecl> ports;  // BLOCK: the header's port clause
     std::vector<Decl> decls;  // BLOCK: declarative items
     std::vector<AliasDecl> aliases;  // BLOCK: object aliases
     std::vector<TypeDecl> types;  // BLOCK/GEN_FOR
