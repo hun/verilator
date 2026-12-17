@@ -1792,6 +1792,7 @@ class Lowering final {
     const VType* discreteRangeType(const Expr& expr) const;
     bool typeOfDesignator(const Expr& expr, VType& out) const;
     bool packageNameOf(const Expr& prefix, std::string& name) const;
+    std::string bodyScopeUnit(const Expr& call, const SubprogramDecl& subp) const;
     AstNodeExpr* lowerAlias(const Expr& nameExpr, bool write);
     void registerAlias(const AliasDecl& alias);
     void registerSubprogramAlias(const AliasDecl& alias);

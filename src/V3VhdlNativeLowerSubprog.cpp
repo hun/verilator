@@ -214,9 +214,17 @@ const SubprogramDecl* Lowering::resolveCall(const Expr& call, bool function,
         // that package
         name = call.a->text;
         importPackage(packageName);
+        const PackageInfo& info = m_packagesp->packages.at(packageName);
         const auto it = m_subprograms.find(name);
-        if (it != m_subprograms.end())
-            for (const SubprogramRef& ref : it->second) refs.push_back(&ref);
+        if (it != m_subprograms.end()) {
+            // A homograph visible here is not a member of the named package
+            for (const SubprogramRef& ref : it->second) {
+                if (std::find(info.subprograms.begin(), info.subprograms.end(), ref.declp)
+                    != info.subprograms.end()) {
+                    refs.push_back(&ref);
+                }
+            }
+        }
     } else {
         name = call.kind == Expr::INDEX && call.a ? call.a->text : call.text;
         const auto it = m_subprograms.find(name);
@@ -2464,9 +2472,8 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     setScope(base);
     // A body a package declares sees that package's whole scope: the caller may have
     // imported only the specification
-    if (!subp->unitName.empty() && subp->unitName != m_unitName) {
-        importInlineScope(subp->unitName);
-    }
+    const std::string scopeUnit = bodyScopeUnit(call, *subp);
+    if (!scopeUnit.empty() && scopeUnit != m_unitName) importInlineScope(scopeUnit);
     m_inlinep = &env;
     const auto finish = [&](AstNodeExpr* nullp) -> AstNodeExpr* {
         deleteInlineEnv(env);
@@ -3881,6 +3888,17 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr, bool concurrent)
     return expandSubprogram(callExpr, *subp, env, base, prologsp, nullptr);
 }
 
+//! The package whose scope an inlined body sees. A qualified call names an instance: all
+//! instances of a generic package share its declarations, so only the instance has the generics.
+std::string Lowering::bodyScopeUnit(const Expr& call, const SubprogramDecl& subp) const {
+    std::string pkgName;
+    if (call.a && call.a->kind == Expr::SELECTED && call.a->a
+        && packageNameOf(*call.a->a, pkgName)) {
+        return pkgName;
+    }
+    return subp.unitName;
+}
+
 //! Expand a subprogram body as statements, once its formals are bound in `env`, which is
 //! deleted here. A function (`fnp` set) leaves its statements pending and its result in
 //! `fnp->valuep`.
@@ -3904,9 +3922,8 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     frameRef.liveScope = base;
     setScope(base);
     // A body a package declares sees that package's whole scope, as a function's does
-    if (!subp->unitName.empty() && subp->unitName != m_unitName) {
-        importInlineScope(subp->unitName);
-    }
+    const std::string scopeUnit = bodyScopeUnit(callExpr, *subp);
+    if (!scopeUnit.empty() && scopeUnit != m_unitName) importInlineScope(scopeUnit);
     m_inlinep = &env;
     const auto fail = [&](AstNodeStmt* nullp) -> AstNodeStmt* {
         deleteInlineEnv(env);

@@ -4138,6 +4138,22 @@ AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& p
     const PackageInfo& info = m_packagesp->packages.at(pkgName);
     const auto sigIt = info.signals.find(expr.text);
     if (sigIt != info.signals.end()) return new AstVarRef{flp, sigIt->second.varp, VAccess::READ};
+    // A subprogram the package declares, or an alias of one: a homograph visible here hides
+    // the declaration from the tables, so this checks the package's own lists
+    const bool declaresFunction
+        = std::any_of(info.subprograms.begin(), info.subprograms.end(),
+                      [&](const SubprogramDecl* const subp) { return subp->name == expr.text; })
+          || std::any_of(info.subprogramAliases.begin(), info.subprogramAliases.end(),
+                         [&](const AliasDecl* const aliasp) { return aliasp->name == expr.text; });
+    if (declaresFunction) {
+        // A function of the package called without parentheses, as a qualified call
+        Expr call{Expr::CALL};
+        call.flp = flp;
+        call.text = expr.text;
+        call.spelling = expr.spelling;
+        call.a = cloneExpr(expr);
+        return lowerFunctionCall(call, nullptr);
+    }
     flp->v3error("VHDL: package '" + pkgName + "' has no declaration '" + expr.spelling + "'.");
     return nullptr;
 }
