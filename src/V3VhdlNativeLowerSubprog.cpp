@@ -4046,6 +4046,14 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     if (AstVar* const flagp = m_retFrames.back().flagp) {
         bodysp
             = AstNode::addNext<AstNodeStmt, AstNodeStmt>(clearLoopFlag(subp->flp, flagp), bodysp);
+        // The flag guards the writes of the result, which liveness analysis cannot follow, so
+        // it would count the result as read before it is written
+        if (fnp && retVarp) {
+            bodysp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                new AstAssign{subp->flp, new AstVarRef{subp->flp, retVarp, VAccess::WRITE},
+                              makeVectorConst(subp->flp, retType, 0)},
+                bodysp);
+        }
     }
     m_retFrames.pop_back();
     AstNodeStmt* resultp = prologsp;
