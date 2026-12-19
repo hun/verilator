@@ -19,8 +19,8 @@ test.compile(make_top_shell=False,
 test.execute()
 
 # Ports and architecture signals are declared in the trace
-test.file_grep(test.trace_filename, r'\$var wire +4 \S+ q ')
-test.file_grep(test.trace_filename, r'\$var wire +4 \S+ count ')
-test.file_grep(test.trace_filename, r'\$var wire +8 \S+ hist ')
+test.file_grep(test.trace_vcd_filename, r'\$var wire +4 \S+ q ')
+test.file_grep(test.trace_vcd_filename, r'\$var wire +4 \S+ count ')
+test.file_grep(test.trace_vcd_filename, r'\$var wire +8 \S+ hist ')
 
 test.passes()
