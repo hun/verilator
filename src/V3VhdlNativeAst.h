@@ -199,7 +199,21 @@ struct Expr final {
     std::vector<std::vector<ExprP>> choices;
     // CALL: the formal associated with each actual; empty for a positional actual
     std::vector<std::string> formalNames;
+    // CALL: actuals borrowed from another expression, one per actual, used instead of
+    // `args`. An index written as a call shares the actuals of the INDEX it came from, so
+    // inferring its type reads the nodes that keep their inferred types.
+    std::vector<const Expr*> borrowedArgs;
     std::shared_ptr<const TypeSpec> typeSpec;  // EXTERNAL: the subtype; shared by copies
+
+    //! Number of actuals, borrowed or held
+    std::size_t actualCount() const {
+        return borrowedArgs.empty() ? args.size() : borrowedArgs.size();
+    }
+    //! One actual, or null for an open association
+    const Expr* actualp(const std::size_t i) const {
+        return i < actualCount() ? (borrowedArgs.empty() ? args[i].get() : borrowedArgs[i])
+                                 : nullptr;
+    }
 
     explicit Expr(Kind kind_)
         : kind{kind_} {}

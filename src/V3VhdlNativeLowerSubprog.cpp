@@ -161,7 +161,7 @@ bool Lowering::subprogramMatches(const Expr& call, const SubprogramDecl& sub,
     const std::vector<std::pair<const FormalDecl*, std::string>> slots = formalSlots(sub);
     std::vector<bool> given(slots.size(), false);
     std::size_t positional = 0;
-    for (std::size_t i = 0; i < call.args.size(); ++i) {
+    for (std::size_t i = 0; i < call.actualCount(); ++i) {
         if (i >= call.formalNames.size() || call.formalNames[i].empty()) {
             ++positional;
             continue;
@@ -811,14 +811,14 @@ bool Lowering::actualTypeIndex(const Expr& expr, VType& out) const {
         return true;
     }
     if (m_subprograms.count(expr.a->text)) {
+        // The call borrows these actuals, so their inferred types are the ones the INDEX
+        // node's own resolution keeps
         Expr call{Expr::CALL};
         call.flp = expr.flp;
         call.text = expr.a->text;
         call.spelling = expr.a->spelling;
         call.formalNames = expr.formalNames;
-        for (const ExprP& argp : expr.args) {
-            call.args.push_back(argp ? cloneExpr(*argp) : ExprP{});
-        }
+        for (const ExprP& argp : expr.args) call.borrowedArgs.push_back(argp.get());
         return actualType(call, out);
     }
     // A type conversion carries its mark, and an unconstrained array mark takes the
@@ -899,6 +899,9 @@ bool Lowering::actualTypeCall(const Expr& expr, VType& out) const {
     spec.flp = expr.flp;
     spec.mark = expr.text;
     if (formalType(spec, out)) return true;  // A type conversion carries its mark
+    // Each actual of this call is typed once for all its candidates; without the memo a
+    // call at one level is inferred again for every candidate of every level above it
+    const TypeMemo memo{*this, expr};
     std::vector<const SubprogramDecl*> candidates;
     for (const SubprogramRef* const refp : visibleSubprograms(expr.text)) {
         const SubprogramDecl* const subp = refp->declp;
@@ -1347,8 +1350,8 @@ bool Lowering::relationalOperandsConform(const Expr& a, const Expr& b) const {
 bool Lowering::formalsAccept(const Expr& call, const SubprogramDecl& sub) const {
     const std::vector<std::pair<const FormalDecl*, std::string>> slots = formalSlots(sub);
     std::size_t positional = 0;
-    for (std::size_t i = 0; i < call.args.size(); ++i) {
-        const Expr* const actualp = call.args[i].get();
+    for (std::size_t i = 0; i < call.actualCount(); ++i) {
+        const Expr* const actualp = call.actualp(i);
         if (!actualp) return true;
         const std::string formal = i < call.formalNames.size() ? call.formalNames[i] : "";
         const FormalDecl* formalp = nullptr;
@@ -1397,8 +1400,8 @@ bool Lowering::formalsAccept(const Expr& call, const SubprogramDecl& sub) const 
 bool Lowering::formalsExact(const Expr& call, const SubprogramDecl& sub) const {
     const std::vector<std::pair<const FormalDecl*, std::string>> slots = formalSlots(sub);
     std::size_t positional = 0;
-    for (std::size_t i = 0; i < call.args.size(); ++i) {
-        const Expr* const actualp = call.args[i].get();
+    for (std::size_t i = 0; i < call.actualCount(); ++i) {
+        const Expr* const actualp = call.actualp(i);
         if (!actualp) return false;
         const std::string formal = i < call.formalNames.size() ? call.formalNames[i] : "";
         const FormalDecl* formalp = nullptr;
