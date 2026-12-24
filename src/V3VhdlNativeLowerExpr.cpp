@@ -1405,6 +1405,17 @@ static bool literalConcatBits(const Expr& expr, std::string& out) {
     }
 }
 
+//! Whether a name denotes an object that is an array without elements
+bool Lowering::isNullObject(const Expr& expr) const {
+    if (expr.kind != Expr::NAME) return false;
+    const InlineEnv& env = activeEnv();
+    const auto bindIt = env.find(expr.text);
+    const VType* const typep = bindIt != env.end()        ? &bindIt->second.type
+                               : m_scope.count(expr.text) ? typeOfName(expr)
+                                                          : nullptr;
+    return typep && typep->isVector() && typep->length() == 0;
+}
+
 AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops) {
     AstNodeExpr*& lp = ops.lp;
     AstNodeExpr*& rp = ops.rp;
@@ -1413,20 +1424,17 @@ AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperan
     // A null array has no elements, so the concatenation is the other operand (IEEE
     // 1076-2008 9.2.5). Only an object is known to be constrained: an array type with an
     // open range has no elements either.
-    const auto isNullObject = [this](const Expr& operand) {
-        if (operand.kind != Expr::NAME) return false;
-        const InlineEnv& env = activeEnv();
-        const auto bindIt = env.find(operand.text);
-        const VType* const typep = bindIt != env.end()           ? &bindIt->second.type
-                                   : m_scope.count(operand.text) ? typeOfName(operand)
-                                                                 : nullptr;
-        return typep && typep->isVector() && typep->length() == 0;
+    // Any other null string has a value narrower than one character.
+    const auto isNull = [this](const Expr& operand, const AstNodeExpr* valuep) {
+        if (isNullObject(operand)) return true;
+        VType type;
+        return valuep->width() < 8 && actualType(operand, type) && type.elemWidth == 8;
     };
-    if (isNullObject(*expr.a)) {
+    if (isNull(*expr.a, lp)) {
         lp->deleteTree();
         return rp;
     }
-    if (isNullObject(*expr.b)) {
+    if (isNull(*expr.b, rp)) {
         rp->deleteTree();
         return lp;
     }

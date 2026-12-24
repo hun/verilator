@@ -1589,6 +1589,7 @@ class Lowering final {
                                 VType& opType, const VType& modelType);
     AstNodeExpr* lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
                                BinaryOperands& ops, AstNodeDType* bitDtp);
+    bool isNullObject(const Expr& expr) const;
     AstNodeExpr* lowerConcat(FileLine* flp, const Expr& expr, BinaryOperands& ops);
     AstNodeExpr* lowerLogicalBinary(FileLine* flp, const std::string& op, BinaryOperands& ops);
     AstNodeExpr* lowerShiftBinary(FileLine* flp, const Expr& expr, const std::string& op,
@@ -2043,6 +2044,8 @@ class Lowering final {
                                const InlineCont& cont, const InlineCont* exitContp, int depth);
     bool evalFuncVarAssign(const Stmt& stmt);
     bool evalFuncElementAssign(const Stmt& stmt);
+    AstNodeExpr* joinReturned(FileLine* flp, AstNodeExpr* condp, AstNodeExpr* thenp,
+                              AstNodeExpr* elsep);
     AstNodeExpr* evalFuncExitNext(const std::vector<StmtP>& stmts, std::size_t i,
                                   const InlineCont& cont, const InlineCont* exitContp, int depth);
     AstNodeExpr* evalFuncBlockBody(const std::vector<StmtP>& stmts, std::size_t index,

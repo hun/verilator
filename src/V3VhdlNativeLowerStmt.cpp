@@ -2315,6 +2315,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         }
         break;
     case Expr::NAME: {
+        if (isNullObject(expr)) return true;
         std::string text;
         if (!staticReportNameText(expr.text, text)) return false;
         appendFormatText(fmt, text);
@@ -2392,7 +2393,8 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
             discardPendingStmts();
             return false;
         }
-        const bool characters = constp->width() > 0 && constp->width() % 8 == 0;
+        // The null string has no whole character, and its text is empty
+        const bool characters = constp->width() < 8 || constp->width() % 8 == 0;
         const std::string text = stringTextOfConst(constp);
         constp->deleteTree();
         if (!characters) return false;

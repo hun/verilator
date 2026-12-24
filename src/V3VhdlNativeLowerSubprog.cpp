@@ -1670,7 +1670,12 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             }
         }
         if (haveFormalType) ctxp = &formalType;
-        AstNodeExpr* actualp = asLvalue ? lowerDesignator(actual, true) : lowerExpr(actual, ctxp);
+        // An empty literal is the null string, with the value an empty string generic has
+        const bool nullString = formalMark == "string" && !asLvalue
+                                && actual.kind == Expr::STRING_LIT && actual.spelling.empty();
+        AstNodeExpr* actualp = nullString ? makeStringConst(actual.flp, "")
+                               : asLvalue ? lowerDesignator(actual, true)
+                                          : lowerExpr(actual, ctxp);
         if (!actualp) return false;
         InlineBinding binding{actualp, asLvalue, true, VType{}, nullptr};
         binding.constant = !asLvalue;
@@ -2715,6 +2720,31 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
     return true;
 }
 
+//! Select between the values two run-time paths of an inlined function body return; takes
+//! ownership of all three trees, and is null when the paths cannot share one value
+AstNodeExpr* Lowering::joinReturned(FileLine* flp, AstNodeExpr* condp, AstNodeExpr* thenp,
+                                    AstNodeExpr* elsep) {
+    if (thenp->width() != elsep->width()) {
+        // Widening the null string would give it characters
+        if (m_inlineFrames.back().declp->returnType.mark == "string"
+            && std::min(thenp->width(), elsep->width()) < 8) {
+            unsupportedError(flp, "function returns values of different lengths");
+            condp->deleteTree();
+            thenp->deleteTree();
+            elsep->deleteTree();
+            return nullptr;
+        }
+        if (thenp->width() > elsep->width()) {
+            elsep = resizeExpr(elsep, typeOfDType(thenp->dtypep()), flp);
+        } else {
+            thenp = resizeExpr(thenp, typeOfDType(elsep->dtypep()), flp);
+        }
+    }
+    AstCond* const resultp = new AstCond{flp, condp, thenp, elsep};
+    resultp->dtypep(thenp->dtypep());
+    return resultp;
+}
+
 //! An exit or next statement of an inlined function body; a conditional one selects
 //! between its target and the rest of the body
 AstNodeExpr* Lowering::evalFuncExitNext(const std::vector<StmtP>& stmts, std::size_t i,
@@ -2771,16 +2801,7 @@ AstNodeExpr* Lowering::evalFuncExitNext(const std::vector<StmtP>& stmts, std::si
         if (restp) restp->deleteTree();
         return nullptr;
     }
-    if (targetp->width() != restp->width()) {
-        if (targetp->width() > restp->width()) {
-            restp = resizeExpr(restp, typeOfDType(targetp->dtypep()), flp);
-        } else {
-            targetp = resizeExpr(targetp, typeOfDType(restp->dtypep()), flp);
-        }
-    }
-    AstCond* const resultp = new AstCond{flp, condExprp, targetp, restp};
-    resultp->dtypep(targetp->dtypep());
-    return resultp;
+    return joinReturned(flp, condExprp, targetp, restp);
 }
 
 //! The value a return statement of an inlined function body gives the call
@@ -3228,16 +3249,7 @@ AstNodeExpr* Lowering::evalFuncBranches(const Stmt& stmt, std::size_t branchInde
         if (elsep) elsep->deleteTree();
         return nullptr;
     }
-    if (thenp->width() != elsep->width()) {
-        if (thenp->width() > elsep->width()) {
-            elsep = resizeExpr(elsep, typeOfDType(thenp->dtypep()), stmt.flp);
-        } else {
-            thenp = resizeExpr(thenp, typeOfDType(elsep->dtypep()), stmt.flp);
-        }
-    }
-    AstCond* const resultp = new AstCond{stmt.flp, condp, thenp, elsep};
-    resultp->dtypep(thenp->dtypep());
-    return resultp;
+    return joinReturned(stmt.flp, condp, thenp, elsep);
 }
 
 AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
@@ -3354,19 +3366,10 @@ AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
             selectorp->deleteTree();
             return nullptr;  // evalFuncBlock reported the missing path
         }
-        if (branch.resultp->width() != resultp->width()) {
-            if (branch.resultp->width() > resultp->width()) {
-                resultp = resizeExpr(resultp, typeOfDType(branch.resultp->dtypep()), stmt.flp);
-            } else {
-                branch.resultp
-                    = resizeExpr(branch.resultp, typeOfDType(resultp->dtypep()), stmt.flp);
-            }
-        }
-        AstCond* const condp = new AstCond{stmt.flp, branch.condp, branch.resultp, resultp};
-        condp->dtypep(branch.resultp->dtypep());
+        resultp = joinReturned(stmt.flp, branch.condp, branch.resultp, resultp);
         branch.condp = nullptr;
         branch.resultp = nullptr;
-        resultp = condp;
+        if (!resultp) break;
     }
     cleanup();
     selectorp->deleteTree();
@@ -3745,16 +3748,7 @@ AstNodeExpr* Lowering::evalFuncWhile(const Stmt& stmt, const InlineCont& postCon
             if (afterp) afterp->deleteTree();
             return nullptr;
         }
-        if (bodyp->width() != afterp->width()) {
-            if (bodyp->width() > afterp->width()) {
-                afterp = resizeExpr(afterp, typeOfDType(bodyp->dtypep()), flp);
-            } else {
-                bodyp = resizeExpr(bodyp, typeOfDType(afterp->dtypep()), flp);
-            }
-        }
-        AstCond* const resultp = new AstCond{flp, condp, bodyp, afterp};
-        resultp->dtypep(bodyp->dtypep());
-        return resultp;
+        return joinReturned(flp, condp, bodyp, afterp);
     };
     return evalIteration(0, activeEnv());
 }

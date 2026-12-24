@@ -1,0 +1,14 @@
+[0] -Info: t_vhdl_empty_string_actual.vhdl:58: t_vhdl_empty_string_actual: 1 [abc]
+[0] -Info: t_vhdl_empty_string_actual.vhdl:59: t_vhdl_empty_string_actual: 2 []
+[0] -Info: t_vhdl_empty_string_actual.vhdl:60: t_vhdl_empty_string_actual: 3 [yy]
+[0] -Info: t_vhdl_empty_string_actual.vhdl:61: t_vhdl_empty_string_actual: 4 [0]
+[0] -Info: t_vhdl_empty_string_actual.vhdl:62: t_vhdl_empty_string_actual: 5 [02]
+[0] -Info: t_vhdl_empty_string_actual.vhdl:63: t_vhdl_empty_string_actual: 6 [b]
+[0] -Info: t_vhdl_empty_string_actual.vhdl:64: t_vhdl_empty_string_actual: 7 <><ab>
+[0] -Info: t_vhdl_empty_string_actual.vhdl:39: t_vhdl_empty_string_actual: 8 []
+[0] -Info: t_vhdl_empty_string_actual.vhdl:39: t_vhdl_empty_string_actual: 8 [cd]
+[0] -Info: t_vhdl_empty_string_actual.vhdl:44: t_vhdl_empty_string_actual: 9 []0
+[0] -Info: t_vhdl_empty_string_actual.vhdl:44: t_vhdl_empty_string_actual: 9 [ef]2
+[0] -Info: t_vhdl_empty_string_actual.vhdl:69: t_vhdl_empty_string_actual: 10 [][xy]02
+[0] -Info: t_vhdl_empty_string_actual.vhdl:71: t_vhdl_empty_string_actual: 11 [xy][xby]
+[0] -Info: t_vhdl_empty_string_actual.vhdl:72: t_vhdl_empty_string_actual: 12 [z][xy]12
