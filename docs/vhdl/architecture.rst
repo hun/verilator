@@ -181,8 +181,9 @@ choose: a candidate is excluded only when more than one is visible, so a single
 candidate is never validated by the filter.
 
 **Statements.** ``lowerStmt`` dispatches to the lowering for each form. A
-process with a sensitivity list becomes a V3 always block; a process that
-suspends on a wait is split at the wait, with the statements before it emitted
+process with a sensitivity list becomes a V3 always block that runs on a change of
+each listed signal, plus an ``AstInitialStatic`` copy of the body for its run at time
+zero; a process that suspends on a wait is split at the wait, with the statements before it emitted
 as a time-zero prefix and the rest as the repeated body. A bare ``wait;``
 reached at run time sets a flag that gates every later activation, so the
 process suspends for good; a wait of any other form inside a lowered body is
@@ -213,6 +214,38 @@ an ``after`` clause, in which case it is a timed always that waits and then
 drives. A whole-port association compares the actual's type with the formal's
 before connecting it, and an unassociated or ``open`` input takes the port's
 declared default.
+
+**Combinational processes.** A change-sensitive always makes the scheduler keep the
+previous value of every signal in the list and compare it in each evaluation, which
+for a memory means copying all of it. Once every unit is lowered,
+``makeCombProcesses`` therefore turns each process that is provably combinational into
+an ``ALWAYS_STAR`` block with blocking assignments and no sensitivity, and drops its
+time-zero copy, as the block settles at time zero. The process on its own must be a
+function of its sensitivity list, which ``CombBodyVisitor`` checks on the lowered body,
+where calls and aliases are already resolved:
+
+- the list covers every bit the body reads, and the body tests no edge or event;
+- the body only computes and assigns: no report, file, ``force``, external name or
+  ``'Z'``, and no variable that another process uses;
+- every variable is assigned before it is read, and every bit of a signal the process
+  may drive is assigned on every path, so there is no state and no latch. An element
+  written at a run-time index counts as assigned only after a default for the whole;
+  the body of a loop that is not unrolled may not run at all;
+- the process reads no signal it drives.
+
+The outputs of a combinational block change together with its inputs, where those of a
+process change one delta later. ``CombProcesses`` keeps the always where the design can
+tell, following signals through combinational logic and port maps, for an entity and not
+for each of its instances:
+
+- an output reaches something that reacts to its events: an edge, a sensitivity list, a
+  ``wait``, a latch, or a concurrent statement with a side effect such as an assertion;
+- an output reaches a register or another event-driven statement, and either comes from
+  an input port of the top or from a timed process, which may change in the same delta
+  as the clock, or the statement runs on a signal that is itself driven on an event,
+  such as a divided clock. A register's asynchronous reset does not count;
+- an output is on a combinational loop, or another statement drives the same bits, or a
+  clocked process drives other bits of the same signal.
 
 **Driver count.** Once every statement has been emitted, ``checkDrivers`` walks
 the module and counts, per bit position, which statement drives each bit of a

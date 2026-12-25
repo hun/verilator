@@ -420,13 +420,19 @@ class Lowering final {
     };
     //! Identity of every layered table importPackage merges onto
     std::array<size_t, 14> importBases() const {
-        return {m_scope.identity(),          m_types.identity(),
-                m_ambiguousTypes.identity(), m_ambiguousObjects.identity(),
+        return {m_scope.identity(),
+                m_types.identity(),
+                m_ambiguousTypes.identity(),
+                m_ambiguousObjects.identity(),
                 m_ambiguousLiterals.identity(),
-                m_useImported.identity(),    m_objectFrom.identity(),
-                m_consts.identity(),         m_constValues.identity(),
-                m_constTypes.identity(),     m_enumConsts.identity(),
-                m_subprograms.identity(),    m_components.identity(),
+                m_useImported.identity(),
+                m_objectFrom.identity(),
+                m_consts.identity(),
+                m_constValues.identity(),
+                m_constTypes.identity(),
+                m_enumConsts.identity(),
+                m_subprograms.identity(),
+                m_components.identity(),
                 m_stdUses.identity()};
     }
     //! One name bound during subprogram inlining: an expression value, or an lvalue
@@ -689,7 +695,7 @@ class Lowering final {
     };
     //! Latest lowering of each aggregate or concatenation; an earlier one does not match
     std::map<const Expr*, LoweredType> m_exprTypes;
-    std::set<std::string> m_variables;  // Module-level variables, which are not signals
+    std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
     std::map<std::string, AliasInfo> m_aliases;  // Aliases visible in the unit, by folded name
     // Port associations of an instance whose entity has view ports, one per element
     std::map<const Concurrent*, std::vector<PortAssoc>> m_viewAssocs;
@@ -1678,7 +1684,7 @@ class Lowering final {
             , m_saved{lowering.saveScope()} {}
         ~ScopeGuard() { m_lowering.restoreScope(m_saved); }
     };
-    void emitProcessDecls(const Process& process, std::set<std::string>& varNames);
+    void emitProcessDecls(const Process& process);
     AstNodeStmt* lowerFor(const Stmt& stmt);
     AstNodeStmt* lowerForRuntime(const Stmt& stmt);
     //! Append the format text of one part of a report message; false when the part has
@@ -1720,12 +1726,8 @@ class Lowering final {
     //! Hierarchical reads of the process being lowered, which sensitize a process(all)
     std::vector<AstNodeExpr*> m_externalReads;
     bool m_recordExternals = false;  // A process body is being lowered
-    static void collectReadNames(const std::vector<StmtP>& stmts, std::set<std::string>& names);
     bool stmtsContainEdge(const std::vector<StmtP>& stmts) const;
     static void collectExprNames(const Expr& expr, std::set<std::string>& names);
-    //! The names an assignment target reads: an indexed name evaluates its index
-    //! and a slice its bounds (IEEE 1076-2008 8.5); the target name is only written
-    static void collectTargetReadNames(const Expr& expr, std::set<std::string>& names);
     static bool usesExitNext(const std::vector<StmtP>& stmts);
     static bool usesBareWait(const std::vector<StmtP>& stmts);
     static bool usesSeverityFailure(const std::vector<StmtP>& stmts);
@@ -1844,7 +1846,8 @@ class Lowering final {
     bool declareBlockGenerics(const Concurrent& conc,
                               const std::map<std::string, int64_t>& values);
     //! Check a block port's index range against its actual, which the port then is
-    bool matchBlockPortRange(const PortDecl& port, const std::string& spelling, const VType& actual);
+    bool matchBlockPortRange(const PortDecl& port, const std::string& spelling,
+                             const VType& actual);
     //! Resolve a block's port map to the actual signals, then name them in the block's scope
     bool bindBlockPorts(const Concurrent& conc);
     //! Integer choice ranges too wide to expand to one constant per value, as (low, high)
@@ -1936,12 +1939,14 @@ class Lowering final {
     AstNodeStmt* lowerAggregateAssign(FileLine* flp, const Expr& target, const Expr& value,
                                       bool variable, bool concurrentProc);
     void lowerProcess(const Process& process);
-    bool resolveProcessSensitivity(const Process& process, const std::set<std::string>& varNames,
-                                   std::vector<AstVar*>& sensVars);
-    AstSenItem* buildProcessSensitivity(const Process& process,
-                                        const std::vector<AstVar*>& sensVars,
-                                        const std::vector<Edge>& edges,
-                                        const std::set<std::string>& varNames);
+    bool resolveProcessSensitivity(const Process& process, std::vector<AstVar*>& sensVars);
+    //! The signals a lowered process body reads, calls included, which sensitize a process(all)
+    //! (IEEE 1076-2008 11.3)
+    std::vector<AstVar*> bodySignals(AstNodeStmt* bodyp) const;
+    //! Make the sensitivity items, none for a process(all) that reads no signal. False if one
+    //! is refused
+    bool buildProcessSensitivity(const Process& process, const std::vector<AstVar*>& sensVars,
+                                 const std::vector<Edge>& edges, AstSenItem*& itemsp);
     //! Emit the asynchronous-reset flip-flop idiom as an edge-triggered always, whose
     //! sensitivity then carries the clock. False when the process is not that idiom.
     bool lowerFlopIdiom(const Process& process);
@@ -2235,6 +2240,7 @@ bool aggregateHasOthers(const Expr& expr);
 VType cloneArrayChain(const VType& type);
 std::string stringTextOfConst(AstConst* constp);
 bool astHasZ(AstNode* nodep);
+bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);
 bool readsFile(const SubprogramDecl& subp);
 bool isUnconstrainedMark(const std::string& mark);

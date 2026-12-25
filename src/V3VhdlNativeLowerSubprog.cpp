@@ -4014,7 +4014,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, ltype};
-            m_variables.insert(name.first);
+            m_variables.insert(varp);
             frameRef.liveScope = saveScope();
             AstNodeExpr* rhsp = nullptr;
             if (decl.init) rhsp = lowerExpr(*decl.init, &ltype);

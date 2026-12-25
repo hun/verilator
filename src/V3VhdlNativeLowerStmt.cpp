@@ -535,6 +535,24 @@ void Lowering::addRuntimeError(FileLine* flp, AstNodeExpr* condp, const std::str
                                     makeRuntimeErrorStmt(flp, condp, message)});
 }
 
+//! The bits of its variable a reference selects, composing the selects around it. False if an
+//! index is not static, and the bits then cover everything it may select
+bool selectedBits(AstVarRef* refp, int& lsb, int& width) {
+    lsb = 0;
+    width = refp->varp()->width();
+    AstNode* nodep = refp;
+    while (AstSel* const selp = VN_CAST(nodep->backp(), Sel)) {
+        if (selp->fromp() != nodep) break;
+        AstConst* const lsbp = Lowering::foldStatic(selp->lsbp());
+        if (!lsbp) return false;
+        lsb += static_cast<int>(lsbp->toUInt());
+        lsbp->deleteTree();
+        width = selp->widthConst();
+        nodep = selp;
+    }
+    return true;
+}
+
 void checkDrivers(AstNetlist* rootp, const Design& design) {
     // A composite signal's scalar subelements are separate signals (IEEE 1076-2008
     // 6.4.2.3), so drivers are compared per bit position. Each emitted always/initial
@@ -566,19 +584,8 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
                 if (!design.unresolvedSignals.count(varp)) return;
                 Range range;
                 range.driver = driver;
-                range.width = varp->width();
-                // Compose the selects around the write, so a record element or array element
-                // covers only its own bits; the indices are folded here rather than later
-                AstNode* nodep = refp;
-                while (AstSel* const selp = VN_CAST(nodep->backp(), Sel)) {
-                    if (selp->fromp() != nodep) break;
-                    AstConst* const lsbp = Lowering::foldStatic(selp->lsbp());
-                    if (!lsbp) break;
-                    range.lsb += static_cast<int>(lsbp->toUInt());
-                    lsbp->deleteTree();
-                    range.width = selp->widthConst();
-                    nodep = selp;
-                }
+                // A record element or array element covers only its own bits
+                selectedBits(refp, range.lsb, range.width);
                 ranges[varp].push_back(range);
             });
         }
@@ -1545,7 +1552,7 @@ bool Lowering::stmtsContainEdge(const std::vector<StmtP>& stmts) const {
     return false;
 }
 
-//! Collect the names a statement list reads; assignment targets are written, not read
+//! Collect the names an expression mentions
 void Lowering::collectExprNames(const Expr& expr, std::set<std::string>& names) {
     if (expr.kind == Expr::NAME) {
         names.insert(expr.text);
@@ -1561,50 +1568,6 @@ void Lowering::collectExprNames(const Expr& expr, std::set<std::string>& names) 
         for (const ExprP& choicep : choiceList) {
             if (choicep) collectExprNames(*choicep, names);
         }
-    }
-}
-
-void Lowering::collectTargetReadNames(const Expr& expr, std::set<std::string>& names) {
-    if (expr.kind == Expr::INDEX || expr.kind == Expr::SLICE) {
-        if (expr.kind == Expr::SLICE) {
-            if (expr.b) collectExprNames(*expr.b, names);
-            if (expr.c) collectExprNames(*expr.c, names);
-        }
-        for (const ExprP& argp : expr.args) {
-            if (argp) collectExprNames(*argp, names);
-        }
-        if (expr.a) collectTargetReadNames(*expr.a, names);
-    } else if (expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED) {
-        for (const std::vector<ExprP>& choiceList : expr.choices) {
-            for (const ExprP& choicep : choiceList) {
-                if (choicep) collectExprNames(*choicep, names);
-            }
-        }
-    }
-}
-
-void Lowering::collectReadNames(const std::vector<StmtP>& stmts, std::set<std::string>& names) {
-    for (const StmtP& stmtp : stmts) {
-        if (!stmtp) continue;
-        if (stmtp->value) collectExprNames(*stmtp->value, names);
-        if (stmtp->selector) collectExprNames(*stmtp->selector, names);
-        if (stmtp->b) collectExprNames(*stmtp->b, names);
-        if (stmtp->c) collectExprNames(*stmtp->c, names);
-        if (stmtp->target) collectTargetReadNames(*stmtp->target, names);
-        for (const auto& branch : stmtp->branches) {
-            if (branch.first) collectExprNames(*branch.first, names);
-            collectReadNames(branch.second, names);
-        }
-        for (const auto& item : stmtp->caseItems) {
-            for (const ExprP& choicep : item.first) {
-                if (choicep) collectExprNames(*choicep, names);
-            }
-            collectReadNames(item.second, names);
-        }
-        std::set<std::string> bodyNames;
-        collectReadNames(stmtp->body, bodyNames);
-        if (stmtp->kind == Stmt::FOR) bodyNames.erase(stmtp->loopVar);
-        names.insert(bodyNames.begin(), bodyNames.end());
     }
 }
 
@@ -1687,8 +1650,7 @@ AstNodeExpr* Lowering::loopGuard(FileLine* flp) const {
 void Lowering::lowerWaitProcess(const Process& process) {
     FileLine* const flp = process.flp;
     const ScopeGuard scopeGuard{*this};
-    std::set<std::string> varNames;
-    emitProcessDecls(process, varNames);
+    emitProcessDecls(process);
     WaitProcessLowering ctx;
     ctx.processp = &process;
     ctx.flp = flp;
@@ -2132,10 +2094,10 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
             headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, clearNextp);
         }
         m_varVals.clear();
-        AstNodeStmt* const bodyp = lowerStmtList(stmt.body);
+        AstNodeStmt* bodyp = lowerStmtList(stmt.body);
         if (bodyp) {
-            AstNodeStmt* const guardp = new AstIf{flp, exitNotp->cloneTree(false), bodyp, nullptr};
-            headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, guardp);
+            if (frame.guard) bodyp = new AstIf{flp, exitNotp->cloneTree(false), bodyp, nullptr};
+            headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(headp, bodyp);
         }
         if (value == right) break;
     }
@@ -2359,8 +2321,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         // value (IEEE 1076-2008 16.2.2). A folded name still names what it would when
         // lowered, so an ambiguous one is reported here too
         if (expr.args[0]->kind == Expr::NAME
-            && rejectAmbiguous(expr.args[0]->flp, expr.args[0]->text,
-                               expr.args[0]->spelling)) {
+            && rejectAmbiguous(expr.args[0]->flp, expr.args[0]->text, expr.args[0]->spelling)) {
             appendFormatText(fmt, "0");
             return true;
         }
@@ -2494,8 +2455,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         // Refuse rather than print a placeholder, e.g. a character's 256 possible texts
         unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
         return true;
-    }
-        break;
+    } break;
     case Expr::INDEX: {
         // The decimal digits of an integer, as integer'image gives them, unless a user
         // subprogram of that name is called

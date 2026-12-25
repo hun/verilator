@@ -32,8 +32,10 @@
 #include <unordered_set>
 #include <vector>
 
+class AstInitialStatic;
 class AstModule;
 class AstNetlist;
+class AstNode;
 class AstVar;
 
 namespace vhdlnative {
@@ -129,6 +131,9 @@ struct Design final {
     std::unordered_map<std::string, int64_t> unitFactors;
     // Unit names with conflicting multiples; no literal can name them
     std::unordered_set<std::string> ambiguousUnits;
+    // The always of each process with a sensitivity list that tests no edge or event -> its
+    // time-zero run
+    std::unordered_map<const AstNode*, AstInitialStatic*> levelProcesses;
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
     std::unordered_map<std::string, int> specActive;
@@ -172,6 +177,9 @@ void normalizeBitSelects(AstNetlist* rootp) VL_MT_DISABLED;
 
 //! Report every unresolved signal that more than one emitted statement drives
 void checkDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Turn each process that is provably combinational into a combinational block
+void makeCombProcesses(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Lower one entity/architecture pair into the module created for its entity. False
 //! if the entity's generics have no defaults to elaborate, and no binding supplied

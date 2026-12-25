@@ -156,10 +156,14 @@ Signal assignment is a non-blocking update lowered to a delayed or continuous
 assignment; variable assignment is immediate. Verilator's settle scheduling
 approximates VHDL delta cycles, but ordering between independent processes is
 not guaranteed to match a simulator cycle for cycle. ``process(all)`` infers
-sensitivity from the signals read by the lowered body; explicit sensitivity
-lists are honored as written. ``postponed`` on a process or an assertion is
-accepted and ignored: the statement runs with the others, not at the end of the
-time step.
+sensitivity from the signals read by the lowered body, including the subprograms it
+calls (IEEE 1076-2008 11.3); explicit sensitivity lists are honored as written. A concurrent assignment is
+combinational, so its target changes together with its inputs rather than a delta later,
+and a clock gated or buffered by one has no delta delay; a process keeps the delta where
+the VHDL design can observe it. A SystemVerilog module or C++ code around the design is
+not examined, so an output port it uses as a clock may lack the delta. ``postponed`` on
+a process or an assertion is accepted and ignored: the statement runs with the others,
+not at the end of the time step.
 
 ``wait for 0 ns`` is a delta cycle: the process resumes after the signal updates
 that are due (IEEE 1076-2008 14.7.5.3), so after ``s <= 7; wait for 0 ns;`` it
@@ -370,13 +374,17 @@ Known limitations
 - Process lowering snapshots the scope on entry; the signal map is
   copy-on-write, while the other declaration tables are copied. There is no
   scale regression test for process-heavy designs.
-- A design with thousands of combinational processes verilates slowly. Each
-  process also gets a time-zero initial block (IEEE 1076-2008 14.7.5.2), and
-  ``V3Delayed`` is quadratic in initial blocks that hold nonblocking
-  assignments: 8000 ``process(all)`` bodies take about 17 s, 8 s of it in
-  ``V3Delayed``. The same cost appears in SystemVerilog written as one
-  ``always @(x) s <= ...`` plus one ``initial s <= ...`` per signal, so it is
-  a middle-end issue.
+- A process with a sensitivity list becomes a combinational block when it provably
+  behaves like one (see :doc:`architecture`): 8000 ``process(all)`` bodies then verilate
+  in about 1 s, and one that reads a memory of 16K words simulates as fast as SystemVerilog.
+  Any other keeps the previous value of each signal in its list and compares it in every
+  evaluation, all of a memory included, and gets a time-zero initial block (IEEE
+  1076-2008 14.7.5.2). A few hundred of them, or one that reads a large memory, simulate
+  slowly, and 8000 with a latch each take about 45 s to verilate, 32 s of it in
+  ``V3Delayed``, which is quadratic in initial blocks that hold nonblocking assignments.
+  The usual reasons are a signal not assigned on every path, a signal the process both
+  reads and drives, and an output that depends on an input port of the top and is read by
+  a clocked process. ``--stats`` counts the processes made combinational.
 - Large memories and some whole-core elaborations can exhaust memory.
 - Verilation time also grows with the square of the number of arms in one
   ``case`` statement, or of ``elsif`` alternatives in one chain, in ``V3Const``

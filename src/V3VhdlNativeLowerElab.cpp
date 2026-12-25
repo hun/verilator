@@ -817,7 +817,7 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
-            if (decl.kind == Decl::VARIABLE) m_variables.insert(name.first);
+            if (decl.kind == Decl::VARIABLE) m_variables.insert(varp);
             if (decl.kind == Decl::SIGNAL && !isResolvedType(type)) {
                 m_designp->unresolvedSignals.insert(varp);
             }
@@ -1261,7 +1261,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
-            if (decl.kind == Decl::VARIABLE) m_variables.insert(name.first);
+            if (decl.kind == Decl::VARIABLE) m_variables.insert(varp);
             if (decl.kind == Decl::SIGNAL && !isResolvedType(type)) {
                 m_designp->unresolvedSignals.insert(varp);
             }
@@ -2743,7 +2743,7 @@ void Lowering::emitLocalDecls(const std::vector<Decl>& decls, const std::vector<
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
-            if (decl.kind == Decl::VARIABLE) m_variables.insert(name.first);
+            if (decl.kind == Decl::VARIABLE) m_variables.insert(varp);
             if (!decl.init) continue;
             AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
             AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);
