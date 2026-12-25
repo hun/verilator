@@ -1095,13 +1095,13 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
     } else if (bChar && !aChar) {
         lp = lowerTypedOperand(*expr.a, scalarContext(*expr.a, *expr.b));
         if (!lp) return false;
-        const VType lctx = typeOfDType(lp->dtypep());
+        const VType lctx = typeOfLowered(*expr.a, lp);
         const bool charCode = op != "&" || isCharacterArrayOperand(*expr.a);
         rp = lowerExpr(*expr.b, logicalOp || !charCode ? nullptr : &lctx);
     } else if (aChar && !bChar) {
         rp = lowerTypedOperand(*expr.b, scalarContext(*expr.b, *expr.a));
         if (!rp) return false;
-        const VType rctx = typeOfDType(rp->dtypep());
+        const VType rctx = typeOfLowered(*expr.b, rp);
         const bool charCode = op != "&" || isCharacterArrayOperand(*expr.b);
         lp = lowerExpr(*expr.a, logicalOp || !charCode ? nullptr : &rctx);
     } else if (aEnumLit != bEnumLit) {

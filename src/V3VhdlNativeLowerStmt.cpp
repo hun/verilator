@@ -310,10 +310,19 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, AstNodeDType
                 const bool isInt = subtype.kind == VType::INT;
                 left = isInt ? subtype.intLow : std::min(subtype.left, subtype.right);
                 right = isInt ? subtype.intHigh : std::max(subtype.left, subtype.right);
-            } else if (!staticInt(choicep->b, left) || !staticInt(choicep->c, right)) {
-                unsupportedError(choicep->flp, "non-static choice range");
-                return false;
             } else {
+                // A character literal bound is its position in the selector's type
+                const auto bound = [&](const ExprP& exprp, int64_t& value) {
+                    if (!choiceEnum || exprp->kind != Expr::CHAR_LIT) {
+                        return staticInt(exprp, value);
+                    }
+                    value = choiceType.indexOf(std::string{"'"} + exprp->charValue + "'");
+                    return value >= 0;
+                };
+                if (!bound(choicep->b, left) || !bound(choicep->c, right)) {
+                    unsupportedError(choicep->flp, "non-static choice range");
+                    return false;
+                }
                 step = choicep->text == "to" ? 1 : -1;
             }
             if ((right - left) * step < 0) {
