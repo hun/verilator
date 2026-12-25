@@ -408,7 +408,7 @@ bool astHasZ(AstNode* nodep) {
 AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
     AstAssign* const assignp = new AstAssign{flp, lhsp, rhsp};
     rhsp->foreach([=](AstConst* constp) {
-        // V3Tristate compares with a 'Z' literal exactly
+        // A 'Z' compared with is not a value to store
         for (AstNode* nodep = constp; nodep != assignp; nodep = nodep->backp()) {
             if (VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) return;
         }
@@ -655,6 +655,100 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
                 break;
             }
         }
+    }
+}
+
+//! Whether an expression passes on a 'Z', of a constant or of one of the signals. A logical
+//! operator or a comparison never gives one.
+static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& signalps) {
+    if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().hasZ();
+    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) return signalps.count(refp->varp());
+    if (VN_IS(nodep, ParseRef)) {
+        // An external name is not linked yet, so any signal of that name counts
+        return std::any_of(signalps.begin(), signalps.end(),
+                           [=](const AstVar* varp) { return varp->name() == nodep->name(); });
+    }
+    if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+        return mayBeHighZ(condp->thenp(), signalps) || mayBeHighZ(condp->elsep(), signalps);
+    }
+    if (const AstSel* const selp = VN_CAST(nodep, Sel)) return mayBeHighZ(selp->fromp(), signalps);
+    if (VN_IS(nodep, Concat) || VN_IS(nodep, Replicate) || VN_IS(nodep, Extend)
+        || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed) || VN_IS(nodep, Unsigned)
+        || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)
+        || !(VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop))) {
+        for (const AstNode* const operandp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            if (operandp && mayBeHighZ(operandp, signalps)) return true;
+        }
+    }
+    return false;
+}
+
+//! Fold the comparisons with a 'Z' constant whose other operand is never 'Z'. V3Tristate
+//! compares the output enable of a signal, which is only driven for one that has a tristate
+//! driver; any other signal, variable or value would read as 'Z' whenever it is 0.
+void foldHighZCompares(AstNetlist* rootp) {
+    std::unordered_set<const AstVar*> signalps;  // Signals that may be 'Z'
+    std::vector<AstPin*> pinps;
+    std::vector<AstNodeAssign*> assignps;
+    std::set<std::string> unlinked;  // Entities that a SystemVerilog module instantiates
+    rootp->foreach([&](AstCell* cellp) {
+        for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            if (!pinp->modVarp()) {
+                unlinked.insert(cellp->modName());
+            } else if (pinp->exprp()) {
+                pinps.push_back(pinp);
+            }
+        }
+    });
+    rootp->foreach([&](AstNodeAssign* assignp) { assignps.push_back(assignp); });
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        if (!unlinked.count(modp->name())) continue;
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            const AstVar* const varp = VN_CAST(nodep, Var);
+            if (varp && varp->isIO()) signalps.insert(varp);
+        }
+    }
+    const auto addWrites = [&](AstNode* nodep) {
+        nodep->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) signalps.insert(refp->varp());
+        });
+    };
+    for (std::size_t before = SIZE_MAX; before != signalps.size();) {
+        before = signalps.size();
+        for (AstNodeAssign* const assignp : assignps) {
+            if (mayBeHighZ(assignp->rhsp(), signalps)) addWrites(assignp->lhsp());
+        }
+        // A port is connected to its actual, so both are 'Z' together
+        for (AstPin* const pinp : pinps) {
+            AstVar* const portp = pinp->modVarp();
+            if (portp->isWritable() && signalps.count(portp)) addWrites(pinp->exprp());
+            if (portp->isNonOutput() && mayBeHighZ(pinp->exprp(), signalps)) {
+                signalps.insert(portp);
+            }
+        }
+    }
+    std::vector<AstNodeBiop*> comparisonps;
+    rootp->foreach([&](AstNodeBiop* nodep) {
+        // SystemVerilog has no data types yet
+        if ((VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) && nodep->dtypep()
+            && astHasZ(nodep->lhsp()) != astHasZ(nodep->rhsp())) {
+            comparisonps.push_back(nodep);
+        }
+    });
+    for (AstNodeBiop* const nodep : comparisonps) {
+        const bool zLeft = astHasZ(nodep->lhsp());
+        AstConst* const constp = Lowering::foldStatic(zLeft ? nodep->lhsp() : nodep->rhsp());
+        if (constp && constp->num().hasZ()
+            && !mayBeHighZ(zLeft ? nodep->rhsp() : nodep->lhsp(), signalps)) {
+            AstConst* const resultp
+                = new AstConst{nodep->fileline(),
+                               V3Number{nodep, 1, static_cast<uint32_t>(VN_IS(nodep, NeqCase))}};
+            resultp->dtypeFrom(nodep);
+            nodep->replaceWith(resultp);
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        }
+        if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
     }
 }
 

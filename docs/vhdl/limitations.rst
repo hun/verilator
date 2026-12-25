@@ -143,6 +143,15 @@ signal assigned from one is therefore driven to 0 rather than released, so a pro
 a function that shares a bus has to assign the ``'Z'`` to the signal itself. The same
 holds for a ``'Z'`` in a conditional assignment with an ``after`` clause.
 
+A comparison with ``'Z'`` is exact for a signal that a driver releases, directly or through
+the ports it is connected to, and false for everything that is never ``'Z'``. It is also
+false for a variable to which ``'Z'`` was assigned and for a function result. A signal or
+variable assigned from a released signal holds 0 for ``'Z'``, so it compares equal to
+``'Z'`` whenever it is 0. Inside an entity an ``inout`` port that something outside releases
+compares by what the entity itself drives, and an ``in`` port whose actual may be ``'Z'``
+cannot be compared with ``'Z'``. A released signal reads as ``'0'``, so ``s = '0'`` is true
+of it too.
+
 A signal driven with ``'Z'`` by a process or a waveform keeps what is assigned to it at
 time zero as one more driver: an initial value of ``'1'``, or a ``'1'`` that the process
 drives in its run at time zero, is never released, and the signal stays at 1. A concurrent
@@ -163,7 +172,7 @@ settles. A process that reads it at time zero, before any ``wait``, may read 0 i
 The matching operators ``?=`` and ``?/=`` on two ``std_logic`` character literals fold from
 the table of IEEE 1076-2008 9.2.3, so ``'1' ?= 'W'`` is ``'X'``. At run time they compare the
 collapsed values, so an operand that is ``'X'``, ``'U'``, ``'W'`` or ``'Z'`` gives 0 or 1
-where VHDL gives ``'X'``.
+where VHDL gives ``'X'``. A scalar constant ``'Z'`` gives ``'X'`` there too.
 
 Verilator's reset randomization applies as for SystemVerilog. With
 :vlopt:`--x-initial` ``unique``, its default, running the model with

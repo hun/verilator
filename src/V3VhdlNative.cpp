@@ -756,6 +756,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     elaborateEntities(ctx);
     finishElaboration(ctx);
     vhdlnative::checkDrivers(rootp, ctx.design);
+    vhdlnative::foldHighZCompares(rootp);
     vhdlnative::makeCombProcesses(rootp, ctx.design);
     vhdlnative::linkPackageSignalRefs(rootp, ctx.packages);
     vhdlnative::normalizeBitSelects(rootp);

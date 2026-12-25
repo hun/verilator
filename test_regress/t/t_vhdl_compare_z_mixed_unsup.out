@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_vhdl_compare_z_mixed_unsup.vhdl:55:3: Unsupported: tristate in top-level IO: 'b'
+                                                            : ... note: In instance 't.sub2'
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_compare_z_mixed_unsup.v:17:8: Unsupported: tristate in top-level IO: 'b'
+                                                         : ... note: In instance 't'
+   17 |       .b(b),
+      |        ^
+%Error: Exiting due to

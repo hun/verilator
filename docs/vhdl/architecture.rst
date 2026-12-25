@@ -283,6 +283,12 @@ for each of its instances:
 - an output is on a combinational loop, or another statement drives the same bits, or a
   clocked process drives other bits of the same signal.
 
+**Comparisons with 'Z'.** ``V3Tristate`` compares a signal with ``'Z'`` through its output
+enable, which it only drives for a signal that has a tristate driver in the module. Once every
+unit is lowered, ``foldHighZCompares`` finds the signals that may be ``'Z'``: the ones a
+``'Z'`` constant is assigned to, and what is assigned from or connected to them. A
+comparison of anything else with a ``'Z'`` constant folds to false.
+
 **Driver count.** Once every statement has been emitted, ``checkDrivers`` walks
 the module and counts, per bit position, which statement drives each bit of a
 signal whose type has no resolution function: two statements on the same bit are

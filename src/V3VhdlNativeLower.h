@@ -181,6 +181,9 @@ void normalizeBitSelects(AstNetlist* rootp) VL_MT_DISABLED;
 //! Report every unresolved signal that more than one emitted statement drives
 void checkDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
+//! Decide each comparison with 'Z' of a value that is never 'Z'
+void foldHighZCompares(AstNetlist* rootp) VL_MT_DISABLED;
+
 //! Turn each process that is provably combinational into a combinational block
 void makeCombProcesses(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 

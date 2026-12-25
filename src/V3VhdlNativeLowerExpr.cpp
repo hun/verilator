@@ -1551,9 +1551,11 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
         return cmpp;
     }
     // IEEE 1164 defines `=` on std_logic as identity, so 'X' = 'X' is true; a 4-state
-    // equality would report false. The same applies element-wise to a logic vector.
+    // equality would report false. The same applies element-wise to a logic vector and a
+    // record.
     const bool logicCompare
-        = (lt.kind == VType::LOGIC && rt.kind == VType::LOGIC)
+        = (lt.kind == VType::LOGIC && rt.kind == VType::LOGIC) || lt.kind == VType::RECORD
+          || rt.kind == VType::RECORD
           || (lt.kind == VType::VECTOR && rt.kind == VType::VECTOR
               && lt.kwd == VBasicDTypeKwd::LOGIC && rt.kwd == VBasicDTypeKwd::LOGIC);
     if ((cmpOp == "=" || cmpOp == "/=") && logicCompare && lt.width == rt.width) {
@@ -5230,14 +5232,22 @@ AstNodeExpr* Lowering::lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeE
     }
     // A don't-care can also arrive through a constant: the pattern operand is a
     // lowered constant whose '-' bits are x bits (IEEE 1076-2008 16.8.3)
+    bool highZ = false;
     for (const AstNodeExpr* const sidep : {lp, rp}) {
         const AstConst* const constp = VN_CAST(sidep, Const);
         if (!constp) continue;
+        highZ |= constp->num().hasZ();
         for (int bit = 0; bit < width; ++bit) {
             if (!constp->num().bitIsX(bit)) continue;
             wildcard[static_cast<size_t>(bit)] = true;
             anyWildcard = true;
         }
+    }
+    if (highZ && width == 1 && !anyWildcard) {
+        // 'Z' matches nothing but '-' for certain (IEEE 1076-2008 9.2.3)
+        lp->deleteTree();
+        rp->deleteTree();
+        return bitConst(flp, 'x');
     }
     AstNodeDType* const dtp = lp->dtypep();
     AstNodeExpr* matchp = nullptr;
