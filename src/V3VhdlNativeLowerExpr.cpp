@@ -3371,7 +3371,7 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
         }
         // A slice of a function result is an expression, not a variable designator
         const bool expressionPrefix
-            = prefix.kind == Expr::CALL
+            = isCallPrefix(prefix)
               || (prefix.kind == Expr::INDEX && prefix.a && prefix.a->kind == Expr::NAME
                   && (m_subprograms.count(prefix.a->text) || isIntrinsic(prefix.a->text)
                       || isConversion(prefix.a->text) || m_types.count(prefix.a->text)));
@@ -3380,7 +3380,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
         if (!basep) return nullptr;
         // Prefer the declared type: it keeps the element width of an array type
         VType baseType;
-        if (!typeOfDesignator(prefix, baseType)) {
+        const ExprP noFormalsp = indexOfNoFormalCall(prefix);
+        if (!typeOfDesignator(noFormalsp ? *noFormalsp : prefix, baseType)) {
             // An array a function returns is typed by its declared return type, which the
             // returned value's own data type does not carry: `f(x)(0)` selects an
             // element, not a bit. A call with arguments reaches here as an index whose
@@ -3389,10 +3390,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
                 = prefix.kind == Expr::CALL
                   || (prefix.kind == Expr::INDEX && prefix.a && prefix.a->kind == Expr::NAME
                       && m_subprograms.count(prefix.a->text));
-            const ExprP noFormalsp = callPrefix ? indexOfNoFormalCall(prefix) : nullptr;
             const SubprogramDecl* const subp
-                = callPrefix ? resolveCall(noFormalsp ? *noFormalsp->a : prefix, true, nullptr)
-                             : nullptr;
+                = callPrefix && !noFormalsp ? resolveCall(prefix, true, nullptr) : nullptr;
             const auto typeIt = subp ? m_types.find(subp->returnType.mark) : m_types.end();
             const auto exprIt = m_exprTypes.find(&prefix);
             const auto shapeIt = m_arrayDtypes.find(basep->dtypep());
@@ -3408,6 +3407,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             } else if (subp && typeIt != m_types.end() && typeIt->second.kind == VType::ARRAY
                        && !subp->returnType.hasRange && subp->returnType.constraintMark.empty()) {
                 baseType = typeIt->second;  // The element width survives only in the type
+            } else if (subp && subp->returnType.mark == "string") {
+                baseType = stringType(flp, basep->width() / 8);
             } else {
                 baseType = callTypep ? *callTypep : typeOfDType(basep->dtypep());
             }
@@ -3426,8 +3427,7 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             if (!write) return lowerPackageMember(expr, pkgName);
         }
         VType prefixType;
-        if (!expr.a || !typeOfDesignator(*expr.a, prefixType)
-            || prefixType.kind != VType::RECORD) {
+        if (!expr.a || !typeOfPrefix(*expr.a, prefixType) || prefixType.kind != VType::RECORD) {
             unsupportedError(flp, "record element as an assignment target");
             return nullptr;
         }
@@ -3437,7 +3437,8 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
             return nullptr;
         }
         const VField& field = prefixType.fields[static_cast<std::size_t>(position)];
-        AstNodeExpr* const basep = lowerDesignator(*expr.a, write);
+        AstNodeExpr* const basep = isCallPrefix(*expr.a) ? lowerExpr(*expr.a, nullptr)
+                                                         : lowerDesignator(*expr.a, write);
         if (!basep) return nullptr;
         AstSel* const selp = new AstSel{flp, basep, field.offset, field.width};
         selp->dtypep(field.type->dtp);
@@ -4001,17 +4002,17 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
             return true;
         }
         VType prefixType;
-        if (!expr.a || !typeOfDesignator(*expr.a, prefixType)) return false;
+        if (!expr.a || !typeOfPrefix(*expr.a, prefixType)) return false;
         if (prefixType.kind != VType::RECORD) return false;
         const int position = prefixType.indexOf(expr.text);
         if (position < 0) return false;
         out = *prefixType.fields[static_cast<std::size_t>(position)].type;
-        return true;
+        return out.dtp || !isPartOfCall(expr);
     }
     case Expr::INDEX:
     case Expr::SLICE: {
         VType prefixType;
-        if (!expr.a || !typeOfDesignator(indexedPrefix(expr), prefixType)) return false;
+        if (!expr.a || !typeOfPrefix(indexedPrefix(expr), prefixType)) return false;
         if (!prefixType.isVector()) return false;
         // A slice comes from an attribute range or from a subtype mark: `a'range`,
         // `a(a'range)`, `a(some_range_t)`
@@ -4041,7 +4042,7 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
                 current = elementType(current, expr.flp);
             }
             out = current;
-            return true;
+            return out.dtp || !isPartOfCall(expr);
         }
         // A slice keeps the element type over the sliced index range
         int64_t left = 0;
@@ -4147,6 +4148,30 @@ bool Lowering::isFunctionCall(const Expr& expr) const {
     return (expr.kind == Expr::INDEX || expr.kind == Expr::NAME) && namep
            && namep->kind == Expr::NAME && m_subprograms.count(namep->text)
            && !m_scope.count(namep->text);
+}
+
+//! Whether the prefix of an index, slice or record element is a function call, not an object
+bool Lowering::isCallPrefix(const Expr& prefix) const {
+    if (prefix.kind == Expr::NAME) return false;
+    return isFunctionCall(prefix)
+           || (prefix.kind == Expr::INDEX && prefix.a && namesPackageFunction(*prefix.a));
+}
+
+//! Whether an index, slice or record element selects from a function call. When the declared
+//! type leaves its bounds open, only the value of the call has them.
+bool Lowering::isPartOfCall(const Expr& expr) const {
+    const Expr* prefixp = expr.a.get();
+    while (prefixp && !isCallPrefix(*prefixp)) prefixp = prefixp->a.get();
+    return prefixp;
+}
+
+//! The type of the prefix of an index, slice or record element. The value of a call has a packed
+//! data type, which does not tell the elements of a nested array apart.
+bool Lowering::typeOfPrefix(const Expr& prefix, VType& out) const {
+    if (typeOfDesignator(prefix, out)) return true;
+    if (!isCallPrefix(prefix)) return false;
+    const ExprP indexedp = indexOfNoFormalCall(prefix);
+    return indexedp ? typeOfDesignator(*indexedp, out) : actualType(prefix, out);
 }
 
 //! The type a function call returns, whose bounds only the call itself fixes
@@ -4812,7 +4837,7 @@ AstNodeExpr* Lowering::lowerSelectedExpr(const Expr& expr) {
     std::string pkgName;
     if (packageNameOf(*expr.a, pkgName)) return lowerPackageMember(expr, pkgName);
     VType prefixType;
-    if (!typeOfDesignator(*expr.a, prefixType) || prefixType.kind != VType::RECORD) {
+    if (!typeOfPrefix(*expr.a, prefixType) || prefixType.kind != VType::RECORD) {
         unsupportedError(flp, "selected name '" + expr.spelling + "'");
         return nullptr;
     }

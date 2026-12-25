@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_vhdl_call_elements_unsup.vhdl:36:31: Unsupported: VHDL attribute of a non-name prefix.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_call_elements_unsup.vhdl:37:32: Unsupported: VHDL attribute of a non-name prefix.
+%Error-UNSUPPORTED: t/t_vhdl_call_elements_unsup.vhdl:38:33: Unsupported: VHDL attribute of a non-name prefix.
+%Error: Exiting due to

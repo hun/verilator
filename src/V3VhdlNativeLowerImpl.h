@@ -1977,6 +1977,9 @@ class Lowering final {
     bool dynamicSliceType(const Expr& slice, const VType& baseType, VType& out) const;
     const Expr& indexedPrefix(const Expr& expr) const;
     bool typeOfDesignator(const Expr& expr, VType& out) const;
+    bool isCallPrefix(const Expr& prefix) const;
+    bool isPartOfCall(const Expr& expr) const;
+    bool typeOfPrefix(const Expr& prefix, VType& out) const;
     bool packageNameOf(const Expr& prefix, std::string& name) const;
     bool namesPackageFunction(const Expr& expr) const;
     AstNodeExpr* lowerAlias(const Expr& nameExpr, bool write);
