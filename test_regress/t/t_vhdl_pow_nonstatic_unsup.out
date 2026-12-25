@@ -1,3 +1,0 @@
-%Error-UNSUPPORTED: t/t_vhdl_pow_nonstatic_unsup.vhdl:21:12: Unsupported: VHDL non-static exponent.
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to

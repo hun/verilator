@@ -43,16 +43,17 @@
 
 namespace vhdlnative {
 
-bool Lowering::containsEdgeCall(const Expr& expr) const {
+bool Lowering::containsEdgeCall(const Expr& expr, bool orEvent) const {
     if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
         && (expr.a->text == "rising_edge" || expr.a->text == "falling_edge")) {
         return true;
     }
-    if (expr.a && containsEdgeCall(*expr.a)) return true;
-    if (expr.b && containsEdgeCall(*expr.b)) return true;
-    if (expr.c && containsEdgeCall(*expr.c)) return true;
+    if (orEvent && expr.kind == Expr::ATTR && expr.text == "event") return true;
+    if (expr.a && containsEdgeCall(*expr.a, orEvent)) return true;
+    if (expr.b && containsEdgeCall(*expr.b, orEvent)) return true;
+    if (expr.c && containsEdgeCall(*expr.c, orEvent)) return true;
     for (const ExprP& argp : expr.args) {
-        if (argp && containsEdgeCall(*argp)) return true;
+        if (argp && containsEdgeCall(*argp, orEvent)) return true;
     }
     return false;
 }
@@ -83,6 +84,32 @@ AstNodeExpr* Lowering::lowerCharLiteral(FileLine* flp, const Expr& expr, const V
     return bitConst(flp, bit);
 }
 
+//! A literal giving a vector of std_ulogic or bit its value holds only that type's
+//! characters; strings and arrays of user enumerations take others
+bool Lowering::checkLiteralElements(FileLine* flp, const Expr& expr, const VType* contextp) {
+    if (!contextp || !contextp->isVector() || contextp->elemWidth != 1) return true;
+    // A string's packed type, eight bits a character, can carry a vector's name; a vector of
+    // that width would not take the literal's length anyway
+    if (contextp->width == 8 * static_cast<int>(expr.spelling.size())) return true;
+    // A packed type without a name or element does not say what it holds
+    const VType* const elemp = contextp->elemp.get();
+    const std::string& name = contextp->typeName;
+    const bool logicVector = name == "std_logic_vector" || name == "std_ulogic_vector"
+                             || name == "bit_vector" || name == "unsigned" || name == "signed";
+    if (elemp ? (elemp->kind != VType::LOGIC && elemp->kind != VType::BIT)
+                    || elemp->typeName == "boolean"
+              : !logicVector) {
+        return true;
+    }
+    const bool bit = contextp->kwd == VBasicDTypeKwd::BIT || (elemp && elemp->kind == VType::BIT);
+    const size_t bad = expr.spelling.find_first_not_of(bit ? "01" : "UX01ZWLH-");
+    if (bad == std::string::npos) return true;
+    flp->v3error(std::string{"VHDL: character '"} + expr.spelling[bad]
+                 + "' is not a value of type " + (bit ? "bit" : "std_ulogic")
+                 + " (IEEE 1076-2008 9.3.2).");
+    return false;
+}
+
 AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
                                              const VType* contextp) {
     // A string literal whose characters are all logic characters is a bit vector in a
@@ -94,6 +121,7 @@ AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
             || contextp->typeName == "string")) {
         return makeStringConst(flp, expr.spelling);
     }
+    if (!checkLiteralElements(flp, expr, contextp)) return nullptr;
     const int width = static_cast<int>(expr.bits.size());
     AstNodeDType* dtp = nullptr;
     if (contextp && contextp->isVector() && contextp->width == width) {
@@ -779,6 +807,7 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
             unsupportedError(flp, "empty string literal");
             return nullptr;
         }
+        if (!checkLiteralElements(flp, expr, contextp)) return nullptr;
         return makeStringConst(flp, expr.spelling);
     }
     case Expr::BINARY: return lowerBinary(expr, contextp);
@@ -1294,6 +1323,44 @@ void Lowering::reSignBitStringLiteral(FileLine* flp, const Expr& side, AstNodeEx
     opType = fixedType;
 }
 
+//! Bits of an expression made only of bit-string and character literals joined by `&`
+static bool literalConcatBits(const Expr& expr, std::string& out) {
+    switch (expr.kind) {
+    case Expr::BITS_LIT: out = expr.bits; return true;
+    case Expr::CHAR_LIT: out = std::string(1, expr.charValue); return true;
+    case Expr::PAREN: return literalConcatBits(*expr.a, out);
+    case Expr::BINARY: {
+        std::string lhs;
+        std::string rhs;
+        if (expr.text != "&" || !literalConcatBits(*expr.a, lhs)
+            || !literalConcatBits(*expr.b, rhs)) {
+            return false;
+        }
+        out = lhs + rhs;
+        return true;
+    }
+    default: return false;
+    }
+}
+
+//! An arithmetic operand made only of literals, e.g. `'0' & "1111"`, takes its type from
+//! the other operand or else the context (IEEE 1076-2008 9.3.2)
+void Lowering::typeLiteralOperand(FileLine* flp, const Expr& side, AstNodeExpr*& operandp,
+                                  VType& opType, const VType& otherType, const VType* contextp) {
+    std::string bits;
+    if (!opType.isVector() || !literalConcatBits(side, bits)) return;
+    const auto numeric = [](const VType* typep) {
+        return typep && typep->isVector() && typep->signing != VSigning::NOSIGN;
+    };
+    const VType* const modelp = numeric(&otherType) ? &otherType
+                                : numeric(contextp) ? contextp
+                                                    : nullptr;
+    if (!modelp) return;
+    operandp->deleteTree();
+    opType = vectorType(flp, modelp->kwd, modelp->signing, opType.width);
+    operandp = makeBitsConst(flp, opType.dtp, bits);
+}
+
 //! Whether two values of one record type have every array element at the same length, so
 //! their packed forms have the same layout. Record equality is elementwise and arrays of
 //! different lengths are unequal (IEEE 1076-2008 9.2.3), while a packed comparison of
@@ -1492,26 +1559,6 @@ AstNodeExpr* Lowering::lowerRelation(FileLine* flp, const Expr& expr, const std:
     return cmpp;
 }
 
-//! Bits of an expression made only of bit-string and character literals joined by `&`
-static bool literalConcatBits(const Expr& expr, std::string& out) {
-    switch (expr.kind) {
-    case Expr::BITS_LIT: out = expr.bits; return true;
-    case Expr::CHAR_LIT: out = std::string(1, expr.charValue); return true;
-    case Expr::PAREN: return literalConcatBits(*expr.a, out);
-    case Expr::BINARY: {
-        std::string lhs;
-        std::string rhs;
-        if (expr.text != "&" || !literalConcatBits(*expr.a, lhs)
-            || !literalConcatBits(*expr.b, rhs)) {
-            return false;
-        }
-        out = lhs + rhs;
-        return true;
-    }
-    default: return false;
-    }
-}
-
 //! Whether a name denotes an object that is an array without elements
 bool Lowering::isNullObject(const Expr& expr) const {
     if (expr.kind != Expr::NAME) return false;
@@ -1528,6 +1575,27 @@ AstNodeExpr* Lowering::lowerConcat(FileLine* flp, const Expr& expr, BinaryOperan
     AstNodeExpr*& rp = ops.rp;
     VType& lt = ops.lt;
     VType& rt = ops.rt;
+    // A string literal beside a logic or bit object takes its element type
+    for (const bool left : {true, false}) {
+        const Expr& literal = left ? *expr.a : *expr.b;
+        VType other;
+        if (literal.kind != Expr::STRING_LIT
+            || !typeOfDesignator(left ? *expr.b : *expr.a, other)) {
+            continue;
+        }
+        if (other.kind == VType::BIT
+            || (other.kind == VType::LOGIC && other.typeName != "boolean")) {
+            const VBasicDTypeKwd kwd
+                = other.kind == VType::BIT ? VBasicDTypeKwd::BIT : VBasicDTypeKwd::LOGIC;
+            other = vectorType(flp, kwd, VSigning::NOSIGN, 1);
+            other.typeName = kwd == VBasicDTypeKwd::BIT ? "bit_vector" : "std_ulogic_vector";
+        }
+        if (!checkLiteralElements(flp, literal, &other)) {
+            lp->deleteTree();
+            rp->deleteTree();
+            return nullptr;
+        }
+    }
     // A null array has no elements, so the concatenation is the other operand (IEEE
     // 1076-2008 9.2.5). Only an object is known to be constrained: an array type with an
     // open range has no elements either.
@@ -1748,19 +1816,23 @@ AstNodeExpr* Lowering::lowerPowerBinary(FileLine* flp, const Expr& expr, BinaryO
     // A static exponent unrolls into a chain of multiplications
     int64_t exponent = 0;
     if (!staticIntFold(expr.b, exponent)) {
-        // A power of two with a run-time exponent is a shift, which is how a
-        // generic-derived width turns into a decoder size
-        int64_t base = 0;
-        if (staticIntFold(expr.a, base) && base == 2 && lt.isInt()) {
-            AstNodeExpr* const shiftp = new AstShiftL{flp, makeIntConst(flp, 1), rp, lt.width};
-            shiftp->dtypep(lt.dtp);
+        if (!lt.isInt() || !ops.rt.isInt()) {
+            unsupportedError(flp, "non-static exponent of a non-integer value");
             lp->deleteTree();
-            return shiftp;
+            rp->deleteTree();
+            return nullptr;
         }
-        unsupportedError(flp, "non-static exponent");
-        lp->deleteTree();
-        rp->deleteTree();
-        return nullptr;
+        // An integer base takes no negative exponent (IEEE 1076-2008 9.2.8)
+        AstNodeExpr* const testp = new AstLtS{flp, rp->cloneTree(false), makeIntConst(flp, 0)};
+        testp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        AstNodeExpr* const powp = new AstPowSS{flp, lp, rp};
+        powp->dtypep(lt.dtp);
+        if (!m_modp) {
+            testp->deleteTree();
+            return powp;
+        }
+        return new AstExprStmt{
+            flp, makeRuntimeErrorStmt(flp, testp, "VHDL: negative exponent of an integer"), powp};
     }
     if (exponent < 0 || exponent > 64) {
         unsupportedError(flp, "exponent out of range");
@@ -2251,6 +2323,8 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
         return nullptr;
     }
     if (lt.isInt() && rt.isInt()) return lowerIntArithmetic(flp, expr, op, ops);
+    typeLiteralOperand(flp, *expr.a, lp, lt, rt, contextp);
+    typeLiteralOperand(flp, *expr.b, rp, rt, lt, contextp);
     return lowerVectorArithmetic(flp, expr, op, ops);
 }
 
@@ -2284,6 +2358,13 @@ AstNodeExpr* Lowering::lowerEdgeCall(const Expr& expr) {
     m_edges.push_back(edge);
     // At time zero no signal has had an event
     if (m_initial) return bitConst(flp, '0');
+    // In the body of a wait process the call is an event and the level it leaves
+    if (m_waitEvents && !m_inWaitCond) {
+        AstNodeExpr* const andp
+            = new AstAnd{flp, waitEvent(flp, varp), edgeLevel(flp, varp, rising)};
+        andp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        return andp;
+    }
     // With one sensitivity signal the always is change sensitive and runs on both
     // edges, so the edge call is the signal's level
     if (m_edgeAsLevel) return edgeLevel(flp, varp, rising);
@@ -3578,8 +3659,10 @@ AstNodeExpr* Lowering::lowerCond(const Expr& expr) {
     }
     VType boolT = logicType(flp);
     boolT.typeName = "boolean";
-    // The classic `clk'event and clk = '1'` idiom is a clock edge
-    if (expr.kind == Expr::BINARY && expr.text == "and" && expr.a && expr.b) {
+    // The classic `clk'event and clk = '1'` idiom is a clock edge. In the body of a wait
+    // process it is no sensitivity, so both terms are tested there
+    if (expr.kind == Expr::BINARY && expr.text == "and" && expr.a && expr.b
+        && (!m_waitEvents || m_inWaitCond)) {
         for (int side = 0; side < 2; ++side) {
             const Expr& attrExpr = side == 0 ? *expr.a : *expr.b;
             const Expr& levelExpr = side == 0 ? *expr.b : *expr.a;
@@ -3884,9 +3967,30 @@ AstNodeExpr* Lowering::lowerEventAttr(FileLine* flp, const Expr& expr) {
     }
     m_edges.push_back({varp, VEdgeType::ET_CHANGED});
     if (m_initial) return bitConst(flp, '0');
+    if (m_waitEvents) {
+        if (m_inWaitCond) {  // Checked against the sensitivity the condition gives
+            m_waitEvents->inCondition = true;
+            return bitConst(flp, '1');
+        }
+        return waitEvent(flp, varp);
+    }
     if (m_edgeAsLevel) return bitConst(flp, '1');
     if (m_edgeAsPrev) return edgeChanged(flp, varp);
     return bitConst(flp, '1');
+}
+
+//! `varp`'s 'event in a wait process. Only a repeating process has several ways to resume;
+//! see the single-wait paths
+AstNodeExpr* Lowering::waitEvent(FileLine* flp, AstVar* varp) {
+    AstVar*& flagp = m_waitEvents->flags[varp];
+    if (!m_seqWait) return bitConst(flp, '1');
+    if (!flagp) {
+        flagp = new AstVar{flp, VVarType::VAR,
+                           "__Vevent_" + std::to_string(++m_edgeSeq) + "__" + varp->name(),
+                           findBasic(flp, VBasicDTypeKwd::LOGIC)};
+        m_modp->addStmtsp(flagp);
+    }
+    return new AstVarRef{flp, flagp, VAccess::READ};
 }
 
 AstNodeExpr* Lowering::lowerLogicMarkAttr(FileLine* flp, const Expr& expr,
@@ -4149,6 +4253,10 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
     const std::string& attribute = expr.text;
     if (attribute == "event" && expr.a
         && (expr.a->kind == Expr::INDEX || expr.a->kind == Expr::SLICE)) {
+        if (m_waitEvents) {
+            unsupportedError(flp, "'event of an element in a process with wait statements");
+            return nullptr;
+        }
         AstNodeExpr* eventp = nullptr;
         if (lowerIndexedEventAttr(flp, expr, eventp)) return eventp;
     }

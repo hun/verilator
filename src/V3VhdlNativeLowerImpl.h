@@ -645,6 +645,20 @@ class Lowering final {
     //! Set while a process with several waits lowers: each wait becomes a timing control
     //! in place
     bool m_seqWait = false;
+    //! The waits and 'event reads of the wait process being lowered
+    struct WaitEvents final {
+        std::map<AstVar*, AstVar*, AstVarLess> flags;  // Signal -> its 'event, null if constant
+        // Timing control of each wait of a repeating process, and whether it is `for 0`
+        std::vector<std::pair<AstNode*, bool>> waits;
+        bool inCondition = false;  // The wait condition being lowered reads an 'event
+    };
+    WaitEvents* m_waitEvents = nullptr;
+    bool m_inWaitCond = false;  // Lowering the condition that names a wait's sensitivity
+    //! Set each 'event flag at every wait; false after a diagnostic
+    bool emitEventFlags(FileLine* flp, const WaitEvents& events, const AstNode* rootp);
+    bool checkConditionEvent(FileLine* flp, const AstSenItem* itemsp);
+    bool mixedEventCondition(const Expr& condition) const;
+    AstNodeExpr* waitEvent(FileLine* flp, AstVar* varp);
     //! Nesting of if branches that a condition over elaboration constants guards but the
     //! frontend could not fold: such a branch may never run, so a length mismatch in it is
     //! a run-time matter
@@ -1638,6 +1652,7 @@ class Lowering final {
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerCharLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* makeNow(FileLine* flp);
+    static bool checkLiteralElements(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerBitStringLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerName(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerQualification(FileLine* flp, const Expr& expr, const VType* contextp);
@@ -1664,6 +1679,8 @@ class Lowering final {
     AstNodeExpr* lowerMatchingRelation(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
     void reconcileRelationOperands(FileLine* flp, const Expr& expr, BinaryOperands& ops);
+    void typeLiteralOperand(FileLine* flp, const Expr& side, AstNodeExpr*& operandp, VType& opType,
+                            const VType& otherType, const VType* contextp);
     void reSignBitStringLiteral(FileLine* flp, const Expr& side, AstNodeExpr*& operandp,
                                 VType& opType, const VType& modelType);
     AstNodeExpr* lowerRelation(FileLine* flp, const Expr& expr, const std::string& cmpOp,
@@ -1814,7 +1831,7 @@ class Lowering final {
     AstNodeStmt* clearLoopFlag(FileLine* flp, AstVar* flagp);
     AstNodeStmt* setLoopFlag(FileLine* flp, AstVar* flagp, AstNodeExpr* condp);
     AstNodeExpr* lowerCond(const Expr& expr);
-    bool containsEdgeCall(const Expr& expr) const;
+    bool containsEdgeCall(const Expr& expr, bool orEvent = false) const;
     AstNodeExpr* lowerMatching(const Expr& expr, AstNodeExpr* lp, AstNodeExpr* rp);
     //! Type information resolved for an attribute prefix
     struct AttrTypeInfo final {

@@ -1,0 +1,28 @@
+[3000] -Info: t_vhdl_event_wait.vhdl:28: t: p1 x
+[3000] -Info: t_vhdl_event_wait.vhdl:16: t: p1 chk yes
+[3000] -Info: t_vhdl_event_wait.vhdl:67: t: p6 first
+[3000] -Info: t_vhdl_event_wait.vhdl:54: t: p5
+[5000] -Info: t_vhdl_event_wait.vhdl:35: t: p2 a
+[5000] -Info: t_vhdl_event_wait.vhdl:42: t: p3 rise
+[5000] -Info: t_vhdl_event_wait.vhdl:59: t: p7 rise
+[7000] -Info: t_vhdl_event_wait.vhdl:29: t: p1 y
+[7000] -Info: t_vhdl_event_wait.vhdl:16: t: p1 chk no
+[7000] -Info: t_vhdl_event_wait.vhdl:69: t: p6 second
+[7000] -Info: t_vhdl_event_wait.vhdl:62: t: p7 either
+[10000] -Info: t_vhdl_event_wait.vhdl:44: t: p3 fall2
+[11000] -Info: t_vhdl_event_wait.vhdl:28: t: p1 x
+[11000] -Info: t_vhdl_event_wait.vhdl:16: t: p1 chk yes
+[11000] -Info: t_vhdl_event_wait.vhdl:49: t: p4
+[11000] -Info: t_vhdl_event_wait.vhdl:67: t: p6 first
+[11000] -Info: t_vhdl_event_wait.vhdl:54: t: p5
+[12000] -Info: t_vhdl_event_wait.vhdl:29: t: p1 y
+[12000] -Info: t_vhdl_event_wait.vhdl:16: t: p1 chk no
+[12000] -Info: t_vhdl_event_wait.vhdl:69: t: p6 second
+[15000] -Info: t_vhdl_event_wait.vhdl:37: t: p2 b
+[15000] -Info: t_vhdl_event_wait.vhdl:42: t: p3 rise
+[15000] -Info: t_vhdl_event_wait.vhdl:59: t: p7 rise
+[20000] -Info: t_vhdl_event_wait.vhdl:44: t: p3 fall2
+[25000] -Info: t_vhdl_event_wait.vhdl:35: t: p2 a
+[25000] -Info: t_vhdl_event_wait.vhdl:42: t: p3 rise
+[30000] -Info: t_vhdl_event_wait.vhdl:44: t: p3 fall2
+[42000] -Info: t_vhdl_event_wait.vhdl:23: t: *-* All Finished *-*

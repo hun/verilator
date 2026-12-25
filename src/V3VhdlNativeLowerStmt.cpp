@@ -624,6 +624,13 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
     if (!actualType(*conc.selector, ctx.selectorType)) {
         ctx.selectorType = typeOfDType(ctx.selDtp);
     }
+    for (const auto& choice : conc.choices) {
+        for (const ExprP& choicep : choice.first) {
+            if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
+                checkLiteralElements(choicep->flp, *choicep, &ctx.selectorType);
+            }
+        }
+    }
     if (!discreteSelectorType(ctx.selectorType)) {
         flp->v3error("VHDL: selected assignment selector is not discrete "
                      "(IEEE 1076-2008 10.9).");
@@ -1354,6 +1361,11 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     for (const auto& item : stmt.caseItems) {
         restoreVarVals(entryVals);
         AstNodeStmt* const bodyp = lowerStmtList(item.second);
+        for (const ExprP& choicep : item.first) {
+            if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
+                checkLiteralElements(choicep->flp, *choicep, &selType);
+            }
+        }
         std::vector<AstConst*> cops;
         if (!lowerChoiceConsts(item.first, selDtp, cops)) {
             for (AstConst* const cop : cops) cop->deleteTree();
@@ -1650,6 +1662,9 @@ AstNodeExpr* Lowering::loopGuard(FileLine* flp) const {
 void Lowering::lowerWaitProcess(const Process& process) {
     FileLine* const flp = process.flp;
     const ScopeGuard scopeGuard{*this};
+    WaitEvents events;
+    VL_RESTORER(m_waitEvents);
+    m_waitEvents = &events;
     emitProcessDecls(process);
     WaitProcessLowering ctx;
     ctx.processp = &process;
@@ -1675,6 +1690,7 @@ void Lowering::lowerWaitProcess(const Process& process) {
     ctx.bareWaitInBody = !ctx.waitp->waitForever && usesBareWait(bodyStmts);
     if (ctx.waitp->delay) {
         lowerTimedWaitProcess(ctx);
+        if (!events.flags.empty()) unsupportedError(flp, "'event after 'wait for'");
         return;
     }
     // The statements before the wait run once at time zero
@@ -1688,12 +1704,15 @@ void Lowering::lowerWaitProcess(const Process& process) {
     }
     UASSERT(ctx.waitp->value, "A wait on a signal list is lowered as a sequential wait");
     m_edges.clear();
+    m_inWaitCond = true;
     AstNodeExpr* const condp = lowerCond(*ctx.waitp->value);
+    m_inWaitCond = false;
     if (!condp) return;
     AstNodeStmt* condPendingp = takePendingStmts();  // Temporaries of the condition
     const std::vector<Edge> edges = m_edges;
     m_edges.clear();
-    AstSenItem* const itemsp = makeWaitSensitivity(*ctx.waitp->value, edges, flp);
+    AstSenItem* const itemsp = makeWaitSensitivity(*ctx.waitp->value, edges, flp,
+                                                   containsEdgeCall(*ctx.waitp->value, true));
     if (!itemsp) {
         unsupportedError(flp, "wait statement without a sensitivity item");
         condp->deleteTree();
@@ -1704,6 +1723,14 @@ void Lowering::lowerWaitProcess(const Process& process) {
     m_initial = false;
     if (ctx.bareWaitInBody && !ctx.singleShot) makeWaitSuspendFlag(flp);
     AstNodeStmt* bodyp = makeWaitActivationBody(ctx, condp);
+    checkConditionEvent(flp, itemsp);
+    // 'event is true only of the one signal that can have resumed the process
+    for (const auto& entry : events.flags) {
+        if (itemsp->nextp() || VN_AS(itemsp->sensp(), VarRef)->varp() != entry.first) {
+            unsupportedError(flp, "'event of a signal the wait is not solely sensitive to");
+            break;
+        }
+    }
     if (condPendingp) {
         bodyp = bodyp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(condPendingp, bodyp)
                       : condPendingp;
@@ -1802,9 +1829,13 @@ bool Lowering::needsSequentialWaits(const Process& process) {
         }))
         return true;
     // One wait is handled by the activation scheme only at the top level of the body
-    return std::none_of(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
-        return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitForever;
-    });
+    const auto waitIt
+        = std::find_if(process.body.begin(), process.body.end(), [](const StmtP& stmtp) {
+              return stmtp && stmtp->kind == Stmt::WAIT && !stmtp->waitForever;
+          });
+    if (waitIt == process.body.end()) return true;
+    // The activation scheme cannot test which signal had an event
+    return (*waitIt)->value && mixedEventCondition(*(*waitIt)->value);
 }
 
 //! Lower a process with several waits as one timed block that repeats its whole body
@@ -1818,22 +1849,241 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
     AstLoop* const loopp = new AstLoop{flp};
     loopp->addStmtsp(new AstLoopTest{flp, loopp, bitConst(flp, '1')});
     loopp->addStmtsp(bodyp);
+    if (!emitEventFlags(flp, *m_waitEvents, loopp)) {
+        loopp->deleteTree();
+        return;
+    }
     m_modp->addStmtsp(new AstInitial{flp, loopp});
+}
+
+//! An 'event a condition reads from a function it calls is lowered to true, which holds
+//! only when one signal resumes the wait
+bool Lowering::checkConditionEvent(FileLine* flp, const AstSenItem* itemsp) {
+    const bool reads = m_waitEvents->inCondition;
+    m_waitEvents->inCondition = false;
+    if (!reads || !itemsp->nextp()) return true;
+    unsupportedError(flp, "'event in a wait condition that other signals resume");
+    return false;
+}
+
+//! The terms of an `and` chain
+static void collectConjuncts(const Expr& expr, std::vector<const Expr*>& terms) {
+    if (expr.kind == Expr::PAREN) {
+        collectConjuncts(*expr.a, terms);
+    } else if (expr.kind == Expr::BINARY && expr.text == "and") {
+        collectConjuncts(*expr.a, terms);
+        collectConjuncts(*expr.b, terms);
+    } else {
+        terms.push_back(&expr);
+    }
+}
+
+//! Whether a condition tests an edge or 'event and reads more than one signal, so which
+//! of them resumed the wait is only known at run time. An `and` with one event is not
+//! mixed: only that event can make it true
+bool Lowering::mixedEventCondition(const Expr& condition) const {
+    if (!containsEdgeCall(condition, true)) return false;
+    std::vector<const Expr*> terms;
+    collectConjuncts(condition, terms);
+    size_t events = 0;
+    bool direct = true;  // Each event term is the event itself
+    for (const Expr* const termp : terms) {
+        if (!containsEdgeCall(*termp, true)) continue;
+        ++events;
+        direct = direct
+                 && ((termp->kind == Expr::ATTR && termp->text == "event")
+                     || (termp->kind == Expr::INDEX && containsEdgeCall(*termp)));
+    }
+    if (events == 1 && direct) return false;
+    std::set<std::string> names;
+    collectExprNames(condition, names);
+    return std::count_if(names.begin(), names.end(),
+                         [this](const std::string& name) { return visibleVar(name); })
+           > 1;
+}
+
+//! For each variable read, the waits that can be the last one run before a read of it.
+//! `exit` and `next` set a flag that guards every statement they cut, so a skipped guard
+//! carries the waits that were last where a flag was set
+class EventReach final {
+    using Waits = std::set<const AstNode*>;
+    const Waits& m_controls;  // Timing control of each wait
+    Waits* m_exitsp = nullptr;  // Where the enclosing loop's exits collect their waits
+    Waits m_jumps;  // Waits last where an `exit` or `next` flag was set
+
+    static bool isLoopFlag(const AstNode* nodep) {
+        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+        return refp && refp->varp()->name().compare(0, 8, "__Vloop_") == 0;
+    }
+    //! Whether a condition is only `not flag` terms
+    static bool isFlagGuard(const AstNode* condp) {
+        if (const AstAnd* const andp = VN_CAST(condp, And)) {
+            return isFlagGuard(andp->lhsp()) && isFlagGuard(andp->rhsp());
+        }
+        const AstNot* const notp = VN_CAST(condp, Not);
+        return notp && isLoopFlag(notp->lhsp());
+    }
+
+    void reads(const AstNode* nodep, const Waits& last) {
+        if (!nodep) return;
+        nodep->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isReadOnly())
+                m_reads[refp->varp()].insert(last.begin(), last.end());
+        });
+    }
+    Waits list(const AstNode* nodep, Waits last) {
+        for (; nodep; nodep = nodep->nextp()) last = statement(nodep, last);
+        return last;
+    }
+
+public:
+    std::map<const AstVar*, Waits> m_reads;
+    explicit EventReach(const Waits& controls)
+        : m_controls{controls} {}
+
+    //! The waits that can be last after `nodep`, given those that can be last before it
+    Waits statement(const AstNode* nodep, const Waits& last) {
+        if (m_controls.count(nodep)) return {nodep};
+        if (VN_IS(nodep, Wait)) return {};  // `wait;` never resumes
+        if (const AstIf* const ifp = VN_CAST(nodep, If)) {
+            if (!ifp->elsesp() && isFlagGuard(ifp->condp())) {
+                Waits out = list(ifp->thensp(), last);
+                out.insert(m_jumps.begin(), m_jumps.end());
+                return out;
+            }
+            reads(ifp->condp(), last);
+            Waits out = list(ifp->thensp(), last);
+            const Waits other = list(ifp->elsesp(), last);
+            out.insert(other.begin(), other.end());
+            return out;
+        }
+        if (const AstCase* const casep = VN_CAST(nodep, Case)) {
+            reads(casep->exprp(), last);
+            Waits out = last;
+            for (const AstCaseItem* itemp = casep->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), CaseItem)) {
+                const Waits after = list(itemp->stmtsp(), last);
+                out.insert(after.begin(), after.end());
+            }
+            return out;
+        }
+        if (const AstLoop* const loopp = VN_CAST(nodep, Loop)) {
+            Waits exits;
+            VL_RESTORER(m_exitsp);
+            m_exitsp = &exits;
+            Waits entry = last;
+            while (true) {
+                const size_t size = entry.size() + m_jumps.size();
+                const Waits end = list(loopp->stmtsp(), entry);
+                entry.insert(end.begin(), end.end());
+                if (entry.size() + m_jumps.size() == size) return exits;
+            }
+        }
+        if (const AstLoopTest* const testp = VN_CAST(nodep, LoopTest)) {
+            reads(testp->condp(), last);
+            m_exitsp->insert(last.begin(), last.end());
+            return last;
+        }
+        // Any other statement holds no wait
+        const AstAssign* const assignp = VN_CAST(nodep, Assign);
+        const AstConst* const constp = assignp ? VN_CAST(assignp->rhsp(), Const) : nullptr;
+        if (constp && !constp->num().isEqZero() && isLoopFlag(assignp->lhsp())) {
+            m_jumps.insert(last.begin(), last.end());
+        }
+        reads(nodep, last);
+        return last;
+    }
+};
+
+//! A signal has an event in the delta that resumes a wait sensitive to it when its value
+//! differs from the one before the wait
+bool Lowering::emitEventFlags(FileLine* flp, const WaitEvents& events, const AstNode* rootp) {
+    if (events.flags.empty()) return true;
+    std::set<const AstNode*> controls;
+    for (const auto& wait : events.waits) controls.insert(wait.first);
+    EventReach reach{controls};
+    reach.statement(rootp, {});
+    for (const auto& entry : events.flags) {
+        AstVar* const varp = entry.first;
+        AstVar* const flagp = entry.second;
+        AstVar* prevp = nullptr;
+        // Only a wait some read follows, with no other wait between, has to set the flag
+        const std::set<const AstNode*>& readAfter = reach.m_reads[flagp];
+        for (const auto& wait : events.waits) {
+            if (!readAfter.count(wait.first)) continue;
+            bool changed = wait.second;  // Any change in the delta of `wait for 0` counts
+            bool only = false;  // Every item is an edge of this signal
+            if (const AstEventControl* const eventp = VN_CAST(wait.first, EventControl)) {
+                only = true;
+                for (const AstSenItem* itemp = eventp->sentreep()->sensesp(); itemp;
+                     itemp = VN_AS(itemp->nextp(), SenItem)) {
+                    const bool own = VN_AS(itemp->sensp(), VarRef)->varp() == varp;
+                    if (own && itemp->edgeType() == VEdgeType::ET_CHANGED) changed = true;
+                    if (!own) only = false;
+                }
+            }
+            if (!changed && !only) {
+                unsupportedError(wait.first->fileline(),
+                                 "'event after a wait that is not sensitive to the signal");
+                return false;
+            }
+            AstNodeExpr* valuep = nullptr;
+            if (changed) {
+                if (!prevp) {
+                    prevp
+                        = new AstVar{flp, VVarType::VAR, flagp->name() + "__prev", varp->dtypep()};
+                    m_modp->addStmtsp(prevp);
+                }
+                wait.first->addHereThisAsNext(
+                    new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
+                                  new AstVarRef{flp, varp, VAccess::READ}});
+                valuep = new AstNeq{flp, new AstVarRef{flp, varp, VAccess::READ},
+                                    new AstVarRef{flp, prevp, VAccess::READ}};
+                valuep->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+            } else {
+                valuep = bitConst(flp, '1');
+            }
+            wait.first->addNextHere(
+                new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE}, valuep});
+        }
+        // No event before the first wait
+        m_modp->addStmtsp(
+            new AstInitialStatic{flp, new AstAssign{flp, new AstVarRef{flp, flagp, VAccess::WRITE},
+                                                    bitConst(flp, '0')}});
+    }
+    return true;
 }
 
 //! Lower one wait of a process with several waits to the timing control it stands for
 AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     if (stmt.waitForever) return new AstWait{flp, bitConst(flp, '0'), nullptr};
-    if (stmt.delay) return lowerDelay(*stmt.delay, flp, true);
+    if (stmt.delay) {
+        AstNodeStmt* const delayp = lowerDelay(*stmt.delay, flp, true);
+        if (!delayp) return nullptr;
+        // A zero wait is the toggle of its helper and then the wait on that
+        const bool delta = staticZeroDelay(stmt.delay);
+        m_waitEvents->waits.emplace_back(delta ? delayp->nextp() : delayp, delta);
+        return delayp;
+    }
     AstSenItem* itemsp = nullptr;
     AstNodeExpr* condp = nullptr;
     AstNodeStmt* condPendingp = nullptr;  // Temporaries of the condition
+    // Events the condition tests itself, which only this wait has to set
+    WaitEvents condEvents;
+    const bool mixed = stmt.value && mixedEventCondition(*stmt.value);
+    const bool tested = stmt.value && (mixed || !stmt.waitNames.empty());
     if (stmt.value) {
+        VL_RESTORER(m_waitEvents);
+        if (tested) m_waitEvents = &condEvents;
         m_edges.clear();
+        m_inWaitCond = !tested;
         condp = lowerCond(*stmt.value);
+        m_inWaitCond = false;
         condPendingp = takePendingStmts();
-        const std::vector<Edge> edges = m_edges;
+        // A mixed condition resumes on any signal it reads
+        std::vector<Edge> edges = m_edges;
+        if (mixed) edges.clear();
         m_edges.clear();
         if (!condp) return nullptr;
         // `wait on` names the sensitivity; a bare `wait until` takes it from the condition
@@ -1857,7 +2107,13 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
             itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
         }
     }
+    if (condp && !tested && !checkConditionEvent(flp, itemsp)) {
+        condp->deleteTree();
+        itemsp->deleteTree();
+        return nullptr;
+    }
     AstNodeStmt* const eventp = new AstEventControl{flp, new AstSenTree{flp, itemsp}, nullptr};
+    m_waitEvents->waits.emplace_back(eventp, false);
     if (!condp) return eventp;
     // `wait until` resumes at the first event after which the condition holds
     AstLoop* const loopp = new AstLoop{flp};
@@ -1867,6 +2123,11 @@ AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     AstNodeExpr* const notp = new AstNot{flp, condp};
     notp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
     loopp->addStmtsp(new AstLoopTest{flp, loopp, notp});
+    condEvents.waits.emplace_back(eventp, false);
+    if (!emitEventFlags(flp, condEvents, loopp)) {
+        loopp->deleteTree();
+        return nullptr;
+    }
     return loopp;
 }
 

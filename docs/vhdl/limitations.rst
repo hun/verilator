@@ -266,27 +266,34 @@ Timing
 ~~~~~~
 
 ``wait for`` is supported: a timed process lowers to an initial block that
-repeats after the wait. A nonzero ``after`` on a concurrent signal
-assignment is also supported: it lowers to a delayed continuous assignment, so
-the target takes each change of the value one delay later, and a pulse shorter
-than the delay never reaches it (the inertial delay of IEEE 1076-2008 10.5.2.1).
-A conditional
-assignment may give each alternative its own delay; a clocked condition or a
-run-time indexed target is refused. ``now`` reads the current time.
-All delays keep their absolute VHDL time whatever :vlopt:`--timescale` says. A delay may be
-computed at run time, such as ``wait for n * 10 ns`` with ``n`` a signal. A zero
-``after`` in a process body is a delta; a nonzero one there is refused, as are
-``transport``, ``inertial`` and ``reject``. A process with more than one ``wait``,
-or a ``wait`` inside an ``if``, ``case``, ``for``, ``while`` or bare ``loop``, or
-inside a procedure the process calls, lowers to one timed block that repeats its body:
-``wait for`` is a delay, or a delta when it is zero, ``wait on`` and ``wait until`` are an
-event control, and a bare ``wait;`` suspends the process for good. This needs a timing build such as
-``--binary``. A ``wait until`` that names an edge resumes on that edge only. A ``while``
-or bare ``loop`` in a process body runs at run time, with ``exit`` and ``next``, and its
-condition is tested before each iteration.
-Rather than silently dropping a delay that would change behavior,
-the frontend emits a diagnostic. Single top-level clock waits and simple timed
-testbench constructs are supported by the ``--binary`` timing model.
+repeats after the wait. A nonzero ``after`` on a concurrent signal assignment
+is also supported: it lowers to a delayed continuous assignment, so the target
+takes each change of the value one delay later, and a pulse shorter than the
+delay never reaches it (the inertial delay of IEEE 1076-2008 10.5.2.1). A
+concurrent conditional assignment may give each alternative its own delay; a
+clocked condition or a run-time indexed target is refused, and a selected
+assignment takes no ``after``. ``now`` reads the current time. All delays keep
+their absolute VHDL time whatever :vlopt:`--timescale` says. A delay may be
+computed at run time, such as ``wait for n * 10 ns`` with ``n`` a signal.
+
+A zero ``after`` in a process body is a delta; a nonzero one there is refused,
+as is any ``after`` in a conditional assignment in a process, and as are
+``transport``, ``inertial`` and ``reject``. A process with more than one
+``wait``, or a ``wait`` inside an ``if``, ``case``, ``for``, ``while`` or bare
+``loop``, or inside a procedure the process calls, lowers to one timed block
+that repeats its body: ``wait for`` is a delay, or a delta when it is zero,
+``wait on`` and ``wait until`` are an event control, and a bare ``wait;``
+suspends the process for good. This needs a timing build such as ``--binary``.
+A ``wait until`` that names an edge resumes on that edge only. A ``while`` or
+bare ``loop`` in a process body runs at run time, with ``exit`` and ``next``,
+and its condition is tested before each iteration.
+
+In a process with ``wait`` statements, ``x'event`` is refused where a test of it
+can follow, with no other wait between, a wait that does not determine it: a
+nonzero ``wait for``, or a wait that is not sensitive to ``x``. It is also
+refused where only a subprogram reads it and other signals also resume the
+single wait, and on an element of a signal. ``rising_edge`` and ``falling_edge``
+there follow the same rules.
 
 Inout and tristate
 ~~~~~~~~~~~~~~~~~~

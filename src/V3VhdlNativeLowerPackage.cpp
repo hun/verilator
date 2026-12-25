@@ -80,6 +80,11 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
         return;
     }
     if (deferredOk && deferUnresolvedConstant(names, type, *initp, flp)) return;
+    // Such a literal cannot size the constant either
+    if (isUnconstrainedVectorMark(type) && initp->kind == Expr::STRING_LIT) {
+        const VType markType = literalVectorType(flp, type.mark, 1);
+        if (!checkLiteralElements(initp->flp, *initp, &markType)) return;
+    }
     ConstantTypeInfo info;
     if (!resolveConstantType(type, *initp, flp, info)) return;
     VType& constType = info.type;

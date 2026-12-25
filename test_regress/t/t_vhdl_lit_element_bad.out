@@ -1,0 +1,7 @@
+%Error: t/t_vhdl_lit_element_bad.vhdl:15:36: VHDL: character 'G' is not a value of type std_ulogic (IEEE 1076-2008 9.3.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_lit_element_bad.vhdl:20:8: VHDL: character 'G' is not a value of type std_ulogic (IEEE 1076-2008 9.3.2).
+%Error: t/t_vhdl_lit_element_bad.vhdl:21:8: VHDL: character 'x' is not a value of type std_ulogic (IEEE 1076-2008 9.3.2).
+%Error: t/t_vhdl_lit_element_bad.vhdl:22:12: VHDL: character 'G' is not a value of type std_ulogic (IEEE 1076-2008 9.3.2).
+%Error: t/t_vhdl_lit_element_bad.vhdl:23:8: VHDL: character 'X' is not a value of type bit (IEEE 1076-2008 9.3.2).
+%Error: Exiting due to

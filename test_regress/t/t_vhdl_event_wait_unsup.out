@@ -1,0 +1,9 @@
+%Error-UNSUPPORTED: t/t_vhdl_event_wait_unsup.vhdl:21:3: Unsupported: VHDL 'event after 'wait for'.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_event_wait_unsup.vhdl:27:5: Unsupported: VHDL 'event after a wait that is not sensitive to the signal.
+%Error-UNSUPPORTED: t/t_vhdl_event_wait_unsup.vhdl:30:3: Unsupported: VHDL 'event of a signal the wait is not solely sensitive to.
+%Error-UNSUPPORTED: t/t_vhdl_event_wait_unsup.vhdl:38:3: Unsupported: VHDL 'event in a wait condition that other signals resume.
+%Error-UNSUPPORTED: t/t_vhdl_event_wait_unsup.vhdl:44:7: Unsupported: VHDL 'event after a wait that is not sensitive to the signal.
+%Error-UNSUPPORTED: t/t_vhdl_event_wait_unsup.vhdl:52:9: Unsupported: VHDL 'event after a wait that is not sensitive to the signal.
+%Error-UNSUPPORTED: t/t_vhdl_event_wait_unsup.vhdl:61:12: Unsupported: VHDL 'event of an element in a process with wait statements.
+%Error: Exiting due to

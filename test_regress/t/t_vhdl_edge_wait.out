@@ -1,0 +1,85 @@
+[3000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rst
+[3000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 rst
+[5000] -Info: t_vhdl_edge_wait.vhdl:34: t: p1 rise
+[5000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rst
+[5000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 clk
+[5000] -Info: t_vhdl_edge_wait.vhdl:77: t: p9
+[5000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 rise
+[5000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[5000] -Info: t_vhdl_edge_wait.vhdl:39: t: p2 true
+[5000] -Info: t_vhdl_edge_wait.vhdl:60: t: p6 rise
+[10000] -Info: t_vhdl_edge_wait.vhdl:35: t: p1 fall
+[10000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 no
+[10000] -Info: t_vhdl_edge_wait.vhdl:82: t: p10
+[15000] -Info: t_vhdl_edge_wait.vhdl:34: t: p1 rise
+[15000] -Info: t_vhdl_edge_wait.vhdl:86: t: p11
+[15000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rise
+[15000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 clk
+[15000] -Info: t_vhdl_edge_wait.vhdl:77: t: p9
+[15000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 rise
+[15000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[15000] -Info: t_vhdl_edge_wait.vhdl:44: t: p3
+[15000] -Info: t_vhdl_edge_wait.vhdl:39: t: p2 true
+[15000] -Info: t_vhdl_edge_wait.vhdl:60: t: p6 rise
+[18000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 no
+[18000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[20000] -Info: t_vhdl_edge_wait.vhdl:35: t: p1 fall
+[20000] -Info: t_vhdl_edge_wait.vhdl:88: t: p11 fall
+[20000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 no
+[20000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[20000] -Info: t_vhdl_edge_wait.vhdl:82: t: p10
+[22000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rst
+[22000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 rst
+[25000] -Info: t_vhdl_edge_wait.vhdl:34: t: p1 rise
+[25000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rise
+[25000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 clk
+[25000] -Info: t_vhdl_edge_wait.vhdl:77: t: p9
+[25000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 rise
+[25000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[25000] -Info: t_vhdl_edge_wait.vhdl:39: t: p2 true
+[25000] -Info: t_vhdl_edge_wait.vhdl:60: t: p6 rise
+[30000] -Info: t_vhdl_edge_wait.vhdl:35: t: p1 fall
+[30000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 no
+[30000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[35000] -Info: t_vhdl_edge_wait.vhdl:34: t: p1 rise
+[35000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rise
+[35000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 clk
+[35000] -Info: t_vhdl_edge_wait.vhdl:77: t: p9
+[35000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 rise
+[35000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[35000] -Info: t_vhdl_edge_wait.vhdl:39: t: p2 true
+[35000] -Info: t_vhdl_edge_wait.vhdl:60: t: p6 rise
+[40000] -Info: t_vhdl_edge_wait.vhdl:35: t: p1 fall
+[40000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 no
+[40000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[40000] -Info: t_vhdl_edge_wait.vhdl:82: t: p10
+[45000] -Info: t_vhdl_edge_wait.vhdl:34: t: p1 rise
+[45000] -Info: t_vhdl_edge_wait.vhdl:86: t: p11
+[45000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rise
+[45000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 clk
+[45000] -Info: t_vhdl_edge_wait.vhdl:77: t: p9
+[45000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 rise
+[45000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[45000] -Info: t_vhdl_edge_wait.vhdl:44: t: p3
+[45000] -Info: t_vhdl_edge_wait.vhdl:39: t: p2 true
+[45000] -Info: t_vhdl_edge_wait.vhdl:60: t: p6 rise
+[50000] -Info: t_vhdl_edge_wait.vhdl:35: t: p1 fall
+[50000] -Info: t_vhdl_edge_wait.vhdl:88: t: p11 fall
+[50000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 no
+[50000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[50000] -Info: t_vhdl_edge_wait.vhdl:82: t: p10
+[60000] -Info: t_vhdl_edge_wait.vhdl:34: t: p1 rise
+[60000] -Info: t_vhdl_edge_wait.vhdl:86: t: p11
+[60000] -Info: t_vhdl_edge_wait.vhdl:48: t: p4 rise
+[60000] -Info: t_vhdl_edge_wait.vhdl:68: t: p7 clk
+[60000] -Info: t_vhdl_edge_wait.vhdl:77: t: p9
+[60000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 rise
+[60000] -Info: t_vhdl_edge_wait.vhdl:72: t: p8
+[60000] -Info: t_vhdl_edge_wait.vhdl:44: t: p3
+[60000] -Info: t_vhdl_edge_wait.vhdl:39: t: p2 true
+[60000] -Info: t_vhdl_edge_wait.vhdl:60: t: p6 rise
+[60000] -Info: t_vhdl_edge_wait.vhdl:35: t: p1 fall
+[60000] -Info: t_vhdl_edge_wait.vhdl:88: t: p11 fall
+[60000] -Info: t_vhdl_edge_wait.vhdl:52: t: p5 no
+[60000] -Info: t_vhdl_edge_wait.vhdl:82: t: p10
+[70000] -Info: t_vhdl_edge_wait.vhdl:22: t: *-* All Finished *-*
