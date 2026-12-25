@@ -32,6 +32,7 @@
 #include <unordered_set>
 #include <vector>
 
+class AstConst;
 class AstInitialStatic;
 class AstModule;
 class AstNetlist;
@@ -122,6 +123,8 @@ struct Design final {
     // Signals whose type has no resolution function, in any unit: at most one driver across
     // the design (IEEE 1076-2008 6.4.2.3). A package signal is driven from every unit.
     std::set<AstVar*> unresolvedSignals;
+    // Static initial values of package signals, which a declaration in any unit may read
+    std::map<const AstVar*, AstConst*> packageSignalValues;
     // The declared type of every entity port, whose AST data type is a flat vector
     std::unordered_map<const AstVar*, std::shared_ptr<VType>> portTypes;
     std::unordered_set<std::string> baseUsed;  // Entities whose base module an instance binds to

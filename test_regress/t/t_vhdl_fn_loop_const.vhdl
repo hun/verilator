@@ -8,7 +8,8 @@
 
 -- Nothing folds, so there is no count to unroll to: the loop runs at run time
 
--- A constant initialized from a signal has no value to fold, so it follows the signal
+-- A constant initialized from a signal has no value to fold, but it takes the one that
+-- signal has when the constant is declared (IEEE 1076-2008 14.4.2.5)
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -32,11 +33,11 @@ begin
   process
   begin
     wait for 1 ns;
-    assert c = 3 report "x = 5" severity failure;
+    assert c = 3 and width_of(to_integer(x)) = 3 report "x = 5" severity failure;
     x <= to_unsigned(200, 8);
     wait for 1 ns;
-    assert c = 8 report "x = 200" severity failure;
-    assert d = 9 and e = 9 report "d, e" severity failure;
+    assert width_of(to_integer(x)) = 8 report "x = 200" severity failure;
+    assert c = 3 and d = 4 and e = 4 report "c, d, e" severity failure;
     std.env.finish;
     wait;
   end process;

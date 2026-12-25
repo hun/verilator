@@ -286,6 +286,7 @@ class Parser final {
             return false;
         }
         out = m_cur;
+        if (out.kind == Token::STRING) out.spelling = "\"" + out.text + "\"";
         advance();
         return true;
     }
@@ -1027,9 +1028,6 @@ ExprP Parser::parseDesignator() {
         }
         if (!isSym("(")) break;
         advance();
-        // An actual is not the report message around it, e.g. `to_string(x = "10")`
-        VL_RESTORER(m_stringContext);
-        m_stringContext = 0;
         if (acceptSym(")")) {  // An empty actual list is always a subprogram call
             ExprP call = std::make_unique<Expr>(Expr::CALL);
             call->flp = node->flp;
@@ -2109,15 +2107,19 @@ void Parser::parseAliasInto(std::vector<AliasDecl>& aliases) {
     if (!alias.designator) return;
     if (acceptSym("[")) {  // Signature naming one of the designator's overloads
         alias.hasSignature = true;
-        int depth = 1;
-        while (depth > 0 && m_cur.kind != Token::END) {
-            if (isSym("[")) {
-                ++depth;
-            } else if (isSym("]")) {
-                --depth;
-            }
-            advance();
+        if (!isSym("]") && !isId("return")) {
+            do {
+                alias.signature.emplace_back();
+                parseTypeSpec(alias.signature.back());
+                if (m_failed) return;
+            } while (acceptSym(","));
         }
+        if (acceptId("return")) {
+            parseTypeSpec(alias.signatureReturn);
+            if (m_failed) return;
+        }
+        expectSym("]");
+        if (m_failed) return;
     }
     if (!acceptSym(";")) {
         error("expected ';' after an alias declaration");

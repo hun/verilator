@@ -367,6 +367,8 @@ struct AliasDecl final {
     std::string name;  // Folded
     std::string spelling;  // As written
     bool hasSignature = false;  // `[ ... ]`: the designator denotes a subprogram
+    std::vector<TypeSpec> signature;  // The parameter types the signature lists
+    TypeSpec signatureReturn;  // Its result type, without a mark for a procedure
     TypeSpec mark;  // Optional subtype indication, which fixes the alias's index bounds
     ExprP designator;  // The aliased object, slice or subprogram
 };

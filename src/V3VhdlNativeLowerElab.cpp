@@ -543,6 +543,11 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
         AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);
         if (rhsp && valueConforms(type, *decl.init, "initial value")) {
             rhsp = resizeExpr(rhsp, type, decl.flp);
+            if (AstConst* const constp = foldStatic(rhsp)) {
+                VL_DO_DANGLING(rhsp->deleteTree(), rhsp);
+                rhsp = constp;
+                m_designp->packageSignalValues[signal.varp] = constp;
+            }
             m_pkgp->addStmtsp(new AstInitialStatic{decl.flp, new AstAssign{decl.flp, lhsp, rhsp}});
         } else {
             if (rhsp) rhsp->deleteTree();
@@ -800,7 +805,7 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
     int entityVarSeq = 0;
     for (const Decl& decl : entity.decls) {
         if (decl.kind == Decl::CONSTANT) {
-            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, false);
+            emitModuleConstant(decl, "__Vext_");
             // A subprogram of this declarative part evaluates against what the unit has
             // declared before it (IEEE 1076-2008 12.2)
             m_moduleScope = saveScope();
@@ -1267,7 +1272,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
     for (const Decl& decl : arch.decls) {
         registerAliasesBefore(decl.flp);
         if (decl.kind == Decl::CONSTANT) {
-            emitModuleConstant(decl);
+            emitModuleConstant(decl, "");
             registerReadyDeferredTypes(arch.decls);
             // A subprogram of the architecture sees the constants declared before it
             m_moduleScope = saveScope();
@@ -1308,7 +1313,11 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
     registerAliasesBefore(nullptr);
 }
 
-void Lowering::emitModuleConstant(const Decl& decl) {
+//! Declare a constant outside a subprogram. One whose value is not static is a variable that
+//! takes the value its initializer has when the declaration is elaborated (IEEE 1076-2008
+//! 14.4.2.5): the declarations before it are initialized by then, and no process has run.
+//! `prefix` keeps the variables of two regions apart; the architecture's have none.
+void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
     // The initializer's body is a statement list, so an inlined function can run a loop at
     // run time; a failure leaves statements behind, so they are dropped
     // A value that reads no object folds as before, so only a run-time one gets the sink
@@ -1326,15 +1335,17 @@ void Lowering::emitModuleConstant(const Decl& decl) {
                 valuep->deleteTree();
                 continue;
             }
-            AstVar* const varp = new AstVar{rc.flp, VVarType::VAR, name.first, rc.type.dtp};
+            const std::string varName
+                = prefix.empty() ? name.first
+                                 : prefix + std::to_string(++m_loopSeq) + "__" + name.first;
+            AstVar* const varp = new AstVar{rc.flp, VVarType::VAR, varName, rc.type.dtp};
             traceDeclared(varp);
             m_modp->addStmtsp(varp);
-            m_scope[name.first] = VarInfo{varp, rc.type};
+            m_scope[name.first] = VarInfo{varp, rc.type, true};
             AstNodeExpr* const lhsp = new AstVarRef{rc.flp, varp, VAccess::WRITE};
             AstNodeStmt* const assignp
-                = new AstAssignW{rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp)};
-            m_modp->addStmtsp(
-                new AstAlways{rc.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, takePendingFor(assignp)});
+                = new AstAssign{rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp)};
+            m_modp->addStmtsp(new AstInitialStatic{rc.flp, takePendingFor(assignp)});
         }
     }
     discardPendingStmts();
@@ -1367,6 +1378,11 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     }
     m_passive = savedPassive;
     for (const auto& stmtp : arch.stmts) emitConcurrent(*stmtp);
+    foldInitialReads();
+    // Every declaration, also one of a later block or process, is elaborated before the
+    // first process runs (IEEE 1076-2008 14.7.5.2)
+    for (AstNode* const runp : m_firstRuns) m_modp->addStmtsp(runp);
+    m_firstRuns.clear();
 
     m_modp = nullptr;
     m_scope.clear();
@@ -1382,6 +1398,43 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     m_types.clear();
     m_preConsts.clear();
     return true;
+}
+
+//! Give an initializer that reads an object the object's own initial value where that is
+//! static. A signal whose only driver is a constant is that constant to the later passes,
+//! also where a declaration reads the value it had before.
+void Lowering::foldInitialReads() {
+    std::map<const AstVar*, AstConst*> values = m_designp->packageSignalValues;
+    for (AstNode* stmtp = m_modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+        AstInitialStatic* const initp = VN_CAST(stmtp, InitialStatic);
+        if (!initp) continue;
+        std::vector<AstVarRef*> reads;
+        initp->foreach([&](AstVarRef* const refp) {
+            if (refp->access().isWriteOrRW()) {
+                values.erase(refp->varp());
+            } else {
+                reads.push_back(refp);
+            }
+        });
+        bool replaced = false;
+        for (AstVarRef* const refp : reads) {
+            const auto it = values.find(refp->varp());
+            if (it == values.end()) continue;
+            refp->replaceWith(it->second->cloneTree(false));
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+            replaced = true;
+        }
+        AstAssign* const assignp = VN_CAST(initp->stmtsp(), Assign);
+        if (!assignp || assignp->nextp() || !VN_IS(assignp->lhsp(), VarRef)) continue;
+        if (AstConst* const constp = replaced ? foldStatic(assignp->rhsp()) : nullptr) {
+            AstNodeExpr* const oldp = assignp->rhsp();
+            oldp->replaceWith(constp);
+            VL_DO_DANGLING(oldp->deleteTree(), oldp);
+        }
+        if (AstConst* const constp = VN_CAST(assignp->rhsp(), Const)) {
+            values[VN_AS(assignp->lhsp(), VarRef)->varp()] = constp;
+        }
+    }
 }
 
 //! Type marks whose subtype a generic's actual can be checked against directly
@@ -2797,7 +2850,7 @@ void Lowering::emitLocalDecls(const std::vector<Decl>& decls, const std::vector<
     registerTypes(types, decls);
     for (const Decl& decl : decls) {
         if (decl.kind == Decl::CONSTANT) {
-            emitModuleConstant(decl);
+            emitModuleConstant(decl, prefix);
             continue;
         }
         VType type;
@@ -3012,8 +3065,11 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
     const Concurrent& stmt = conc;
     if (stmt.kind == Concurrent::ASSERT) {
         // A concurrent assertion reports on every evaluation, and failure ends the run
+        const bool savedMaterialize = m_materializeLocals;
+        m_materializeLocals = true;
         AstNodeStmt* const assertp
-            = assertBody(stmt.flp, *stmt.target, stmt.value.get(), stmt.severity);
+            = takePendingFor(assertBody(stmt.flp, *stmt.target, stmt.value.get(), stmt.severity));
+        m_materializeLocals = savedMaterialize;
         if (assertp)
             m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, assertp});
         return;

@@ -166,7 +166,9 @@ never resolved against a half-built part.
 **Constants.** A constant is folded at elaboration time. Integer constants go
 through ``evalInt``, reals through ``evalReal``, and a constant declared in a
 package specification but initialized by a subprogram whose body is in the
-package body is deferred to the body's pass.
+package body is deferred to the body's pass. One that reads a signal does not
+fold: it becomes a variable set in an ``AstInitialStatic`` at its place among the
+declarations. The time-zero run of every process is emitted after all of them.
 
 **Subprograms.** ``registerSubprograms`` records each declaration with the frame
 it belongs to; ``visibleSubprograms`` returns the innermost frame's
@@ -176,9 +178,10 @@ the body is folded by the statement evaluator, which is how a function call ends
 up in a constant, a range or a generate condition. A body holding a ``report``
 or ``assert`` is not folded, since its statement has to run once per call: a
 call from a process or a concurrent statement expands it as statements instead.
-Selection among several declarations of the same name is by type, and only to
-choose: a candidate is excluded only when more than one is visible, so a single
-candidate is never validated by the filter.
+Selection among several declarations of the same name is by the types of the
+actuals and then by the type the context expects, and only to choose: a
+candidate is excluded only when more than one is visible, so a single candidate
+is never validated by the filter.
 
 **Statements.** ``lowerStmt`` dispatches to the lowering for each form. A
 process with a sensitivity list becomes a V3 always block that runs on a change of

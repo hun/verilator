@@ -363,6 +363,7 @@ class Lowering final {
     struct VarInfo final {
         AstVar* varp = nullptr;  // Signal or variable this name denotes
         VType type;  // Resolved type of the name
+        bool constant = false;  // A constant with a value only elaboration gives
     };
     //! A visible subprogram: its declaration and whether a process declared it
     struct SubprogramRef final {
@@ -696,6 +697,7 @@ class Lowering final {
     //! Latest lowering of each aggregate or concatenation; an earlier one does not match
     std::map<const Expr*, LoweredType> m_exprTypes;
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
+    std::vector<AstNode*> m_firstRuns;  // What each process does at time zero
     std::map<std::string, AliasInfo> m_aliases;  // Aliases visible in the unit, by folded name
     // Port associations of an instance whose entity has view ports, one per element
     std::map<const Concurrent*, std::vector<PortAssoc>> m_viewAssocs;
@@ -1100,9 +1102,10 @@ class Lowering final {
     void emitConstant(const std::vector<std::pair<std::string, std::string>>& names,
                       const TypeSpec& type, const Expr* initp, FileLine* flp, bool deferredOk,
                       std::vector<RuntimeConst>* runtimeOut = nullptr);
-    //! Emit a constant of a module or block declarative part; a value known only at run time
-    //! becomes a variable that a continuous assignment keeps equal to its initializer
-    void emitModuleConstant(const Decl& decl);
+    //! Emit a constant declared outside a subprogram; a value known only when the declaration
+    //! is elaborated becomes a variable initialized then
+    void emitModuleConstant(const Decl& decl, const std::string& prefix);
+    void foldInitialReads();
     //! Resolved type of a constant, with a value lowered early when the type needed it
     struct ConstantTypeInfo final {
         VType type;  // Resolved type of the constant
@@ -1195,7 +1198,7 @@ class Lowering final {
         int64_t value = 0;
         return delayp && staticIntFold(delayp, value) && value == 0;
     }
-    bool pushPureCall(const Expr& call, const Expr*& returnp) const;
+    bool pushPureCall(const Expr& call, VType::Kind kind, const Expr*& returnp) const;
     //! Whether every name a pure body's return expression holds is a literal, a formal or
     //! a type mark, so the value is closed over the call
     bool closedOverFormals(const Expr& expr, const std::map<std::string, ExprP>& args) const;
@@ -1621,6 +1624,8 @@ class Lowering final {
     bool binaryStaticFits(FileLine* flp, const Expr& expr);
     AstNodeExpr* foldRealRelation(FileLine* flp, const Expr& expr, const std::string& op);
     bool isCharacterArrayOperand(const Expr& other);
+    AstNodeExpr* lowerIntExpr(const Expr& expr);
+    AstNodeExpr* lowerTypedOperand(const Expr& expr, const VType* contextp);
     bool lowerBinaryOperands(const Expr& expr, const std::string& op, bool logicalOp,
                              const VType* contextp, BinaryOperands& ops);
     AstNodeExpr* lowerMatchingRelation(FileLine* flp, const Expr& expr, const std::string& op,
@@ -1727,6 +1732,7 @@ class Lowering final {
     //! no modelled text, with `failp` set to where the refusal points
     bool appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp,
                           FileLine*& failp);
+    bool isPredefinedConcat(const Expr& expr) const;
     //! Append the text of a message part fixed at elaboration; false when the part is
     //! not a string, and reported when it is one the frontend cannot print
     bool appendStaticReportText(const Expr& expr, std::string& fmt);
@@ -2042,12 +2048,20 @@ class Lowering final {
     bool actualTypeUncached(const Expr& expr, VType& out) const;
     bool actualTypeUnary(const Expr& expr, VType& out) const;
     bool actualTypeBinary(const Expr& expr, VType& out) const;
+    bool binaryResultType(FileLine* flp, const std::string& op, const VType& aType,
+                          const VType& bType, VType& out) const;
+    std::vector<VType> overloadedTypes(const Expr& expr) const;
+    bool operatorTakes(FileLine* flp, const std::string& op, const VType& lhs, const VType& rhs,
+                       const VType* contextp) const;
+    bool pickOperandTypes(const Expr& expr, const VType* contextp, std::array<VType, 2>& types,
+                          std::array<bool, 2>& overloaded) const;
     bool actualTypeName(const Expr& expr, VType& out) const;
     bool actualTypeIndex(const Expr& expr, VType& out) const;
     bool actualTypeAttr(const Expr& expr, VType& out) const;
     bool actualTypeCall(const Expr& expr, VType& out) const;
     bool formalType(const TypeSpec& spec, VType& out) const;
     static bool typesMatch(const VType& formal, const VType& actual);
+    static bool sameBaseType(const VType& lhs, const VType& rhs);
     static bool kindAccepts(VType::Kind formal, VType::Kind actual);
     //! Whether a value belongs to the target's base type, for an assignment, a return
     //! or a generic actual (IEEE 1076-2008 10.5.1, 10.5.2, 12.5)
@@ -2070,10 +2084,12 @@ class Lowering final {
     const SubprogramDecl* resolveCall(const Expr& call, bool function,
                                       const SubprogramRef** foundpp = nullptr,
                                       const VType* contextp = nullptr);
-    //! A user-defined infix operator whose formals exactly match the operands
+    bool choosesByResult(const Expr& expr) const;
+    const VType* baseContext(const Expr& expr, const TypeSpec& mark, VType& base) const;
+    std::vector<const SubprogramDecl*> userOperators(const Expr& expr,
+                                                     const VType* contextp) const;
+    bool userOperatorType(const Expr& expr, VType& out, bool& decided) const;
     AstNodeExpr* lowerUserOperator(const Expr& expr, const VType* contextp, bool& found);
-    //! A user-defined prefix operator whose formal matches the operand
-    AstNodeExpr* lowerUserUnary(const Expr& expr, const VType* contextp, bool& found);
     void captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env);
     AstNodeExpr* inlineBinding(FileLine* flp, const std::string& name, bool write) const;
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, InlineEnv& env,

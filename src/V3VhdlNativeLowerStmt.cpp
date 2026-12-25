@@ -1681,7 +1681,7 @@ void Lowering::lowerWaitProcess(const Process& process) {
     m_initial = true;
     AstNodeStmt* const preInitp = lowerStmtRange(bodyStmts, 0, ctx.waitIndex);
     m_initial = false;
-    if (preInitp) m_modp->addStmtsp(new AstInitialStatic{flp, preInitp});
+    if (preInitp) m_firstRuns.push_back(new AstInitialStatic{flp, preInitp});
     if (ctx.waitp->waitForever) {
         // A bare wait suspends the process forever
         return;
@@ -1742,7 +1742,7 @@ void Lowering::lowerWaitWithoutWait(const Process& process, FileLine* flp) {
     m_varVals.clear();
     AstNodeStmt* const initp = lowerStmtList(process.body);
     m_initial = false;
-    if (initp) m_modp->addStmtsp(new AstInitialStatic{flp, initp});
+    if (initp) m_firstRuns.push_back(new AstInitialStatic{flp, initp});
 }
 
 //! Find a trailing bare wait, which makes the process single-shot
@@ -2257,6 +2257,12 @@ bool Lowering::staticReportNameText(const std::string& name, std::string& text) 
     return text.size() == 1;
 }
 
+//! Whether an expression joins two parts, rather than calling a user-defined `&`
+bool Lowering::isPredefinedConcat(const Expr& expr) const {
+    return expr.kind == Expr::BINARY && expr.text == "&" && expr.a && expr.b
+           && userOperators(expr, nullptr).empty();
+}
+
 //! Append the text of a message part fixed at elaboration; false when the part is not a
 //! string or is not fixed then, so the caller can refuse it
 bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
@@ -2273,7 +2279,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
     case Expr::CHAR_LIT: appendFormatText(fmt, std::string(1, expr.charValue)); return true;
     case Expr::PAREN: return expr.a && appendStaticReportText(*expr.a, fmt);
     case Expr::BINARY:
-        if (expr.text == "&" && expr.a && expr.b) {
+        if (isPredefinedConcat(expr)) {
             return appendStaticReportText(*expr.a, fmt) && appendStaticReportText(*expr.b, fmt);
         }
         break;
@@ -2387,7 +2393,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         if (expr.a) return appendReportText(*expr.a, fmt, argsp, failp);
         break;
     case Expr::BINARY:
-        if (expr.text == "&" && expr.a && expr.b) {
+        if (isPredefinedConcat(expr)) {
             return appendReportText(*expr.a, fmt, argsp, failp)
                    && appendReportText(*expr.b, fmt, argsp, failp);
         }
@@ -2550,8 +2556,12 @@ AstNodeStmt* Lowering::assertBody(FileLine* flp, const Expr& condition, const Ex
     AstNodeExpr* const failp = new AstNot{flp, condp};
     failp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
     const bool failure = severity == Stmt::SEV_FAILURE;
-    AstNodeStmt* bodyp
-        = reportDisplay(flp, severityDisplayType(severity), messagep, "Assertion violation.");
+    // The message is evaluated only when the condition fails, so what its calls execute
+    // stays apart from what those of the condition did
+    AstNodeStmt* const condPendingp = takePendingStmts();
+    AstNodeStmt* bodyp = takePendingFor(
+        reportDisplay(flp, severityDisplayType(severity), messagep, "Assertion violation."));
+    m_pendingStmtp = condPendingp;
     if (failure) bodyp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodyp, new AstStop{flp, true});
     return new AstIf{flp, failp, bodyp, nullptr};
 }

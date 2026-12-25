@@ -220,7 +220,8 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     } else if (type.mark == "string" && !type.hasRange && type.constraintMark.empty()) {
         // An unconstrained string takes its bounds from a static expression too, such as
         // the image of a value, so the value is folded before the type is fixed
-        valuep = lowerExpr(init, nullptr);
+        VType base;
+        valuep = lowerExpr(init, baseContext(init, type, base));
         if (!valuep) return false;
         if (AstConst* const foldedp = foldStatic(valuep)) {
             if (foldedp != valuep) valuep->deleteTree();
@@ -231,7 +232,8 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     } else if (isUnconstrainedVectorMark(type)) {
         // An unconstrained vector constant takes its bounds from its initial value
         // (IEEE 1076-2008 5.3.2.2), so the value is folded before the type is fixed
-        valuep = lowerExpr(init, nullptr);
+        VType base;
+        valuep = lowerExpr(init, baseContext(init, type, base));
         if (!valuep) return false;
         // A null value keeps the bounds recorded while its expression was lowered
         const VType valueType = typeOfLowered(init, valuep);

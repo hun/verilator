@@ -150,8 +150,8 @@ void Lowering::lowerProcess(const Process& process) {
     // VHDL executes a process once at time zero, before any sensitivity event, and the
     // initial combination is visible to the testbench after the first eval
     AstInitialStatic* const initialp = new AstInitialStatic{process.flp, initp};
-    m_modp->addStmtsp(initialp);
-    if (alwaysp && edges.empty()) { m_designp->levelProcesses.emplace(alwaysp, initialp); }
+    m_firstRuns.push_back(initialp);
+    if (alwaysp && edges.empty()) m_designp->levelProcesses.emplace(alwaysp, initialp);
 }
 
 bool Lowering::resolveProcessSensitivity(const Process& process, std::vector<AstVar*>& sensVars) {
@@ -340,7 +340,7 @@ bool Lowering::lowerFlopIdiom(const Process& process) {
     m_varVals.clear();
     AstNodeStmt* const initp = lowerStmtList(process.body);
     m_initial = false;
-    if (initp) m_modp->addStmtsp(new AstInitialStatic{process.flp, initp});
+    if (initp) m_firstRuns.push_back(new AstInitialStatic{process.flp, initp});
     return true;
 }
 
@@ -390,12 +390,10 @@ void Lowering::emitProcessDecls(const Process& process) {
     registerTypes(process.types, process.decls);
     registerSubprograms(process.subprograms, -1, true);
     // An alias names a designator, which may be a signal the loop below declares
-    for (const AliasDecl& alias : process.aliases) {
-        if (!alias.hasSignature) registerAlias(alias);
-    }
+    for (const AliasDecl& alias : process.aliases) registerAlias(alias);
     for (const Decl& decl : process.decls) {
         if (decl.kind == Decl::CONSTANT) {
-            emitConstant(decl.names, decl.type, decl.init.get(), decl.flp, false);
+            emitModuleConstant(decl, "__Vprc_");
             continue;
         }
         VType type;

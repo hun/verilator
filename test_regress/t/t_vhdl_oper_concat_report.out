@@ -1,0 +1,6 @@
+[0] -Info: t_vhdl_oper_concat_report.vhdl:17: t: called
+[0] %Error: t_vhdl_oper_concat_report.vhdl:23: Assertion failed in t: concurrent abcCabc
+[1000] -Info: t_vhdl_oper_concat_report.vhdl:17: t: called
+[1000] -Info: t_vhdl_oper_concat_report.vhdl:28: t: xabcBabc
+[1000] -Info: t_vhdl_oper_concat_report.vhdl:17: t: called
+[1000] %Error: t_vhdl_oper_concat_report.vhdl:30: Assertion failed in t: failed Cz

@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_overload_result_bad.vhdl:29:10: VHDL: assignment value of type 'integer' does not have the target's base type 'unsigned'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_overload_result_bad.vhdl:31:10: VHDL: ambiguous call to 'f'.
+%Error: t/t_vhdl_overload_result_bad.vhdl:35:19: VHDL: ambiguous call to 'f'.
+%Error: t/t_vhdl_overload_result_bad.vhdl:37:16: VHDL: ambiguous call to 'f'.
+%Error: t/t_vhdl_overload_result_bad.vhdl:38:12: VHDL: ambiguous call to 'f'.
+%Error: t/t_vhdl_overload_result_bad.vhdl:40:12: VHDL: ambiguous call to 'f'.
+%Error: Exiting due to

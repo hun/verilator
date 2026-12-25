@@ -214,7 +214,7 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     }
     // A function without a formal may be named without parentheses
     const Expr* returnp = nullptr;
-    if (pushPureCall(expr, returnp)) {
+    if (pushPureCall(expr, VType::INT, returnp)) {
         const bool folded = evalInt(*returnp, value);
         popPureCall();
         return folded;
@@ -384,7 +384,7 @@ bool Lowering::evalIntIndex(const Expr& expr, int64_t& value) const {
     // is the function itself
     if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED)) return false;
     const Expr* returnp = nullptr;
-    if (pushPureCall(expr, returnp)) {
+    if (pushPureCall(expr, VType::INT, returnp)) {
         const bool folded = evalInt(*returnp, value);
         popPureCall();
         if (folded) return true;
@@ -425,7 +425,7 @@ bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
     if (!exprp) return false;
     if (evalInt(*exprp, value)) return true;
     // A pure function call is static too; inline and fold it
-    AstNodeExpr* valuep = lowerExpr(*exprp, nullptr);
+    AstNodeExpr* valuep = lowerIntExpr(*exprp);
     if (!valuep) return false;
     AstConst* const constp = foldStatic(valuep);
     valuep->deleteTree();
@@ -438,9 +438,10 @@ bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
 //! Bind `call`'s actuals to the formals of a pure function whose returned expression the
 //! folders can evaluate, so that expression becomes a closed term. Only a body that is a
 //! single return qualifies: anything else may compute effects the folders cannot model.
+//! `kind` is what the folder computes, which picks among overloads as a context does.
 //! A call is left unfolded when no single visible declaration fits, rather than guessing
 //! between overloads. On success the caller pops with popPureCall().
-bool Lowering::pushPureCall(const Expr& call, const Expr*& returnp) const {
+bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& returnp) const {
     returnp = nullptr;
     // A call is written `name(...)`, except a function without a formal, which may also
     // be written as the bare name
@@ -452,17 +453,10 @@ bool Lowering::pushPureCall(const Expr& call, const Expr*& returnp) const {
     } else {
         return false;
     }
-    const SubprogramDecl* candidatep = nullptr;
+    std::vector<const SubprogramDecl*> candidates;
     for (const SubprogramRef* const refp : visibleSubprograms(*namep)) {
         const SubprogramDecl* const subp = refp->declp;
-        if (subp->kind != SubprogramDecl::FUNCTION || subp->impure || !subp->hasBody) continue;
-        if (std::any_of(m_pureCalls.cbegin(), m_pureCalls.cend(),
-                        [=](const PureCall& frame) { return frame.subp == subp; })) {
-            continue;
-        }
-        if (subp->body.size() != 1 || !subp->body[0] || subp->body[0]->kind != Stmt::RETURN
-            || !subp->body[0]->value)
-            continue;
+        if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody) continue;
         std::size_t slots = 0;
         for (const FormalDecl& formal : subp->formals) slots += formal.names.size();
         if (slots != call.args.size()) continue;
@@ -472,11 +466,34 @@ bool Lowering::pushPureCall(const Expr& call, const Expr*& returnp) const {
             if (i < call.formalNames.size() && !call.formalNames[i].empty()) positional = false;
         }
         if (!positional) continue;
-        if (!formalsAccept(call, *subp)) continue;
-        if (candidatep) return false;
-        candidatep = subp;
+        if (formalsAccept(call, *subp)) candidates.push_back(subp);
     }
-    if (!candidatep) return false;
+    const auto keepIf = [&](const std::function<bool(const SubprogramDecl&)>& wanted) {
+        std::vector<const SubprogramDecl*> kept;
+        std::copy_if(candidates.begin(), candidates.end(), std::back_inserter(kept),
+                     [&](const SubprogramDecl* const subp) { return wanted(*subp); });
+        if (!kept.empty()) candidates = std::move(kept);
+    };
+    // The choice is the one resolveCall makes, with the kind the folder needs as context
+    if (candidates.size() > 1) {
+        keepIf([&](const SubprogramDecl& sub) { return formalsExact(call, sub); });
+    }
+    if (candidates.size() > 1) {
+        keepIf([&](const SubprogramDecl& sub) {
+            VType type;
+            return formalType(sub.returnType, type)
+                   && (type.kind == kind || (kind == VType::INT && type.kind == VType::ENUM));
+        });
+    }
+    if (candidates.size() != 1) return false;
+    const SubprogramDecl* const candidatep = candidates.front();
+    // Only a body that is a single return folds, and not from within its own evaluation
+    if (candidatep->impure || candidatep->body.size() != 1 || !candidatep->body[0]
+        || candidatep->body[0]->kind != Stmt::RETURN || !candidatep->body[0]->value
+        || std::any_of(m_pureCalls.cbegin(), m_pureCalls.cend(),
+                       [=](const PureCall& frame) { return frame.subp == candidatep; })) {
+        return false;
+    }
     PureCall frame;
     std::size_t slot = 0;
     for (const FormalDecl& formal : candidatep->formals) {
@@ -682,7 +699,7 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         if (!expr.a || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::SELECTED))
             return false;
         const Expr* returnp = nullptr;
-        if (pushPureCall(expr, returnp)) {
+        if (pushPureCall(expr, VType::REAL, returnp)) {
             const bool folded = evalReal(*returnp, value);
             popPureCall();
             if (folded) return true;
@@ -809,7 +826,7 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         }
         // A function without a formal may be written as the bare name
         const Expr* returnp = nullptr;
-        if (!pushPureCall(expr, returnp)) return false;
+        if (!pushPureCall(expr, VType::LOGIC, returnp)) return false;
         const bool folded = evalCond(*returnp, value);
         popPureCall();
         return folded;
@@ -817,7 +834,7 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
     case Expr::INDEX: {
         if (!expr.a || expr.a->kind != Expr::NAME) return false;
         const Expr* returnp = nullptr;
-        if (!pushPureCall(expr, returnp)) return false;
+        if (!pushPureCall(expr, VType::LOGIC, returnp)) return false;
         const bool folded = evalCond(*returnp, value);
         popPureCall();
         return folded;
@@ -859,6 +876,8 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
                 return true;
             }
         }
+        // The lowering picks the overload of an operand, or reports that none can be picked
+        if (!overloadedTypes(*expr.a).empty() || !overloadedTypes(*expr.b).empty()) return false;
         // A real never compares with an integer; the lowered operator reports it
         VType lhsType;
         VType rhsType;

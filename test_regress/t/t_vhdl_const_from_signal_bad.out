@@ -1,0 +1,4 @@
+%Error: t/t_vhdl_const_from_signal_bad.vhdl:19:5: VHDL: cannot assign to constant 'c'.
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_const_from_signal_bad.vhdl:20:5: VHDL: cannot assign to constant 'k'.
+%Error: Exiting due to

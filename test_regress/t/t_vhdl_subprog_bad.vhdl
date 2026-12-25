@@ -42,6 +42,9 @@ begin
     q(sb, tb);
     nosuch(1);
     x <= f;
+    case f is
+      when others => null;
+    end case;
     wait;
   end process;
 end architecture;
