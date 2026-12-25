@@ -672,13 +672,7 @@ AstNodeExpr* Lowering::lowerIndexedCall(FileLine* flp, const Expr& expr, const V
         int64_t foldedValue = 0;
         if (evalInt(expr, foldedValue)) return makeIntConst(flp, foldedValue);
     }
-    // A qualified call `package.name(...)`: a selected callee whose prefix names a
-    // package, rather than an element of a record field
-    std::string packageName;
-    if (expr.a && expr.a->kind == Expr::SELECTED && expr.a->a
-        && packageNameOf(*expr.a->a, packageName)) {
-        return lowerFunctionCall(expr, contextp);
-    }
+    if (expr.a && namesPackageFunction(*expr.a)) return lowerFunctionCall(expr, contextp);
     if (expr.a && expr.a->kind == Expr::NAME) {
         if (expr.a->text == "rising_edge" || expr.a->text == "falling_edge") {
             return lowerEdgeCall(expr);
@@ -825,6 +819,15 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
 }
 
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
+    AstNodeExpr* const resultp = lowerExprKind(expr, contextp);
+    // Without a value the caller drops its statement, which must not go unnoticed
+    if (!resultp && !V3Error::errorCount()) {
+        unsupportedError(expr.flp, "expression that the frontend cannot lower");
+    }
+    return resultp;
+}
+
+AstNodeExpr* Lowering::lowerExprKind(const Expr& expr, const VType* contextp) {
     FileLine* const flp = expr.flp;
     // A lowering of its own expression keeps the inferred types of that expression's nodes
     const TypeMemo memo{*this, expr};
@@ -3386,6 +3389,7 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
                 const VAccess access = write ? VAccess::WRITE : VAccess::READ;
                 return new AstVarRef{flp, sigIt->second.varp, access};
             }
+            if (!write) return lowerPackageMember(expr, pkgName);
         }
         VType prefixType;
         if (!expr.a || !typeOfDesignator(*expr.a, prefixType)
@@ -4651,6 +4655,20 @@ bool Lowering::packageNameOf(const Expr& prefix, std::string& name) const {
     return false;
 }
 
+//! Whether an expanded name denotes a subprogram the package declares, or an alias of one, and
+//! not an object. A homograph visible here hides the declaration from the tables, so this
+//! checks the package's own lists.
+bool Lowering::namesPackageFunction(const Expr& expr) const {
+    std::string pkgName;
+    if (expr.kind != Expr::SELECTED || !expr.a || !packageNameOf(*expr.a, pkgName)) return false;
+    const PackageInfo& info = m_packagesp->packages.at(pkgName);
+    return std::any_of(info.subprograms.begin(), info.subprograms.end(),
+                       [&](const SubprogramDecl* const subp) { return subp->name == expr.text; })
+           || std::any_of(
+               info.subprogramAliases.begin(), info.subprogramAliases.end(),
+               [&](const AliasDecl* const aliasp) { return aliasp->name == expr.text; });
+}
+
 //! A name declared by a package
 AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& pkgName) {
     FileLine* const flp = expr.flp;
@@ -4669,14 +4687,7 @@ AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& p
     if (enumIt != info.enumConsts.end()) return enumIt->second->cloneTree(false);
     const auto sigIt = info.signals.find(expr.text);
     if (sigIt != info.signals.end()) return new AstVarRef{flp, sigIt->second.varp, VAccess::READ};
-    // A subprogram the package declares, or an alias of one: a homograph visible here hides
-    // the declaration from the tables, so this checks the package's own lists
-    const bool declaresFunction
-        = std::any_of(info.subprograms.begin(), info.subprograms.end(),
-                      [&](const SubprogramDecl* const subp) { return subp->name == expr.text; })
-          || std::any_of(info.subprogramAliases.begin(), info.subprogramAliases.end(),
-                         [&](const AliasDecl* const aliasp) { return aliasp->name == expr.text; });
-    if (declaresFunction) {
+    if (namesPackageFunction(expr)) {
         // A function of the package called without parentheses, as a qualified call
         Expr call{Expr::CALL};
         call.flp = flp;
@@ -4684,6 +4695,10 @@ AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& p
         call.spelling = expr.spelling;
         call.a = cloneExpr(expr);
         return lowerFunctionCall(call, nullptr);
+    }
+    if (info.aliases.count(expr.text)) {
+        unsupportedError(flp, "expanded name of the alias '" + expr.spelling + "'");
+        return nullptr;
     }
     flp->v3error("VHDL: package '" + pkgName + "' has no declaration '" + expr.spelling + "'.");
     return nullptr;

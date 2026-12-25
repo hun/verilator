@@ -170,6 +170,9 @@ Member                                                  Meaning
 integer, real and enumeration constants, and then ``m_scope``. Anything else is
 an alias, a subprogram call with no parentheses, or an unknown identifier. The
 same order is used by the type resolver, so a name means one thing everywhere.
+A selected name whose prefix is a package is looked up in that package alone.
+``lowerExpr`` returns null only with a diagnostic, as its caller then drops the
+statement: it reports the expression itself when nothing else was reported.
 
 **Types.** ``registerTypes`` walks a declarative part and models each type as a
 ``VType``: ``LOGIC``, ``BIT``, ``BOOLEAN``, ``INT``, ``VECTOR``, ``ARRAY``,

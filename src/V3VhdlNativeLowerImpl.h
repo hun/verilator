@@ -1668,6 +1668,7 @@ class Lowering final {
     }
 
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerCharLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* makeNow(FileLine* flp);
     static bool checkLiteralElements(FileLine* flp, const Expr& expr, const VType* contextp);
@@ -1929,6 +1930,7 @@ class Lowering final {
     const VType* discreteRangeType(const Expr& expr) const;
     bool typeOfDesignator(const Expr& expr, VType& out) const;
     bool packageNameOf(const Expr& prefix, std::string& name) const;
+    bool namesPackageFunction(const Expr& expr) const;
     AstNodeExpr* lowerAlias(const Expr& nameExpr, bool write);
     void registerAlias(const AliasDecl& alias);
     void registerSubprogramAlias(const AliasDecl& alias);

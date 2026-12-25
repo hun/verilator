@@ -1,0 +1,3 @@
+%Error-UNSUPPORTED: t/t_vhdl_expanded_name_alias_unsup.vhdl:20:8: Unsupported: VHDL expanded name of the alias 'a'.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

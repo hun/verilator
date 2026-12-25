@@ -304,7 +304,9 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const Expr& 
         const bool subtypeChoice
             = subtypeIt != m_types.end()
               && (subtypeIt->second.kind == VType::INT || subtypeIt->second.kind == VType::ENUM);
-        if (choicep->kind == Expr::SLICE || subtypeChoice) {
+        // A slice of an object has a prefix and is a value; a range has none
+        const bool rangeChoice = choicep->kind == Expr::SLICE && !choicep->a;
+        if (rangeChoice || subtypeChoice) {
             // A choice range expands to one case item per value
             int64_t left = 0;
             int64_t right = 0;
