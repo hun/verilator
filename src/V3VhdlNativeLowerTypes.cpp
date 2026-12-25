@@ -839,8 +839,8 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
 //! Text of a string literal or of a string generic visible here
 bool Lowering::stringOperandText(const Expr& expr, std::string& out) const {
     switch (expr.kind) {
-    case Expr::STRING_LIT: out = expr.spelling; return true;
-    case Expr::BITS_LIT: out = expr.bits; return true;
+    case Expr::STRING_LIT:
+    case Expr::BITS_LIT: out = expr.spelling; return true;
     case Expr::PAREN: return expr.a && stringOperandText(*expr.a, out);
     case Expr::NAME: {
         return stringConstText(expr.text, out);

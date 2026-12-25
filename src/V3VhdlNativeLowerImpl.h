@@ -1493,6 +1493,11 @@ class Lowering final {
         return name == "to_string" || name == "to_bstring" || name == "to_ostring"
                || name == "to_hstring";
     }
+    //! Whether values of a type are strings, whose literals are characters
+    static bool isCharacterArray(const VType& type) {
+        return type.typeName == "string"
+               || (type.kind == VType::ARRAY && type.elemp && type.elemp->typeName == "character");
+    }
     //! The type of a string of a given length: 8-bit character codes indexed from 1 up
     VType stringType(FileLine* flp, int length) const {
         VType type;
@@ -2144,6 +2149,7 @@ class Lowering final {
     bool actualTypeName(const Expr& expr, VType& out) const;
     bool actualTypeIndex(const Expr& expr, VType& out) const;
     bool actualTypeAttr(const Expr& expr, VType& out) const;
+    bool packageCallType(const Expr& name, VType& out) const;
     bool actualTypeCall(const Expr& expr, VType& out) const;
     bool formalType(const TypeSpec& spec, VType& out, const ScopeSave* scopep = nullptr) const;
     static bool typesMatch(const VType& formal, const VType& actual);

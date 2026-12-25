@@ -1492,13 +1492,10 @@ bool Lowering::bindStringGeneric(const InstanceGeneric& item, const PortAssoc& a
     const Expr* const actualp = assoc.actual.get();
     std::string stringValue;
     bool found = false;
-    if (actualp->kind == Expr::STRING_LIT) {
-        stringValue = actualp->spelling;
-        found = true;
-    } else if (actualp->kind == Expr::BITS_LIT) {
+    if (actualp->kind == Expr::STRING_LIT || actualp->kind == Expr::BITS_LIT) {
         // A string of logic characters parses as a bit-string literal, e.g.
         // `InitString_g => ""` or `Mode_g => "1100"`
-        stringValue = actualp->bits;
+        stringValue = actualp->spelling;
         found = true;
     } else if (actualp->kind == Expr::NAME) {
         // A string generic passed on from the enclosing unit, so its text

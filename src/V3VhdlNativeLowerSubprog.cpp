@@ -771,6 +771,9 @@ bool Lowering::actualTypeName(const Expr& expr, VType& out) const {
         }
     }
     if (typeOfDesignator(expr, out)) return true;
+    // A slice of a string is one whatever its length
+    if (expr.kind == Expr::SLICE) return actualType(*expr.a, out) && isCharacterArray(out);
+    if (expr.kind == Expr::SELECTED) return packageCallType(expr, out);
     if (expr.kind != Expr::NAME) return false;
     if (m_subprograms.count(expr.text)) {
         Expr call{Expr::CALL};
@@ -817,6 +820,7 @@ bool Lowering::actualTypeIndex(const Expr& expr, VType& out) const {
     if (!typeMark && typeOfDesignator(expr, out)) return true;
     // The parser writes an array index, a function call, and a type conversion all as
     // INDEX; the prefix says which.
+    if (expr.a && expr.a->kind == Expr::SELECTED) return packageCallType(*expr.a, out);
     if (!expr.a || expr.a->kind != Expr::NAME) return false;
     if (isToStringFunction(expr.a->text) && !m_subprograms.count(expr.a->text)) {
         out = stringType(expr.flp, 1);  // Its length is the lowered value's
@@ -913,6 +917,19 @@ bool Lowering::actualTypeAttr(const Expr& expr, VType& out) const {
     return false;
 }
 
+//! Type a call of a package's function by its expanded name, when all of that name agree
+bool Lowering::packageCallType(const Expr& name, VType& out) const {
+    std::string pkgName;
+    if (!name.a || !packageNameOf(*name.a, pkgName)) return false;
+    const TypeSpec* returnp = nullptr;
+    for (const SubprogramDecl* const subp : m_packagesp->packages.at(pkgName).subprograms) {
+        if (subp->name != name.text || subp->kind != SubprogramDecl::FUNCTION) continue;
+        if (returnp && returnp->mark != subp->returnType.mark) return false;
+        returnp = &subp->returnType;
+    }
+    return returnp && formalType(*returnp, out, &packageScope(pkgName));
+}
+
 //! Type a call by its conversion mark or by its single matching subprogram
 bool Lowering::actualTypeCall(const Expr& expr, VType& out) const {
     TypeSpec spec;
@@ -925,7 +942,7 @@ bool Lowering::actualTypeCall(const Expr& expr, VType& out) const {
     std::vector<const SubprogramRef*> candidates;
     for (const SubprogramRef* const refp : visibleSubprograms(expr.text)) {
         const SubprogramDecl* const subp = refp->declp;
-        if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody || subp->impure) continue;
+        if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody) continue;
         std::string why;
         if (!subprogramMatches(expr, *subp, why)) continue;
         if (!formalsAccept(expr, *refp)) continue;
@@ -1588,10 +1605,16 @@ bool Lowering::choosesByResult(const Expr& expr) const {
 }
 
 //! The base type of a mark as the context of an expression that needs one to pick a
-//! declaration; null for any other. The type may leave the bounds open.
+//! declaration, or to take a literal of logic characters as a string; null for any other.
+//! The type may leave the bounds open.
 const VType* Lowering::baseContext(const Expr& expr, const TypeSpec& mark, VType& base,
                                    const ScopeSave* scopep) const {
-    return choosesByResult(expr) && formalType(mark, base, scopep) ? &base : nullptr;
+    const Expr* exprp = &expr;
+    while (exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
+    // The null string has no characters to take
+    const bool literal = exprp->kind == Expr::BITS_LIT && !exprp->spelling.empty();
+    if (!(literal || choosesByResult(expr)) || !formalType(mark, base, scopep)) return nullptr;
+    return !literal || isCharacterArray(base) ? &base : nullptr;
 }
 
 //! The user-defined operators an infix or prefix expression may call: their formals take the
@@ -1774,13 +1797,15 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             }
             // resolveCall matched the call, so a formal without an actual has a default
             UASSERT_OBJ(formal.init, formal.flp, "Formal without an actual or a default");
-            // An aggregate default takes its shape from the formal's own type
+            // An aggregate or a literal default takes its shape from the formal's own type
             VType formalType;
             const bool aggregateInit = formal.init->kind == Expr::AGG_POSITIONAL
                                        || formal.init->kind == Expr::AGG_NAMED
                                        || formal.init->kind == Expr::AGG_OTHERS;
-            const bool typed
-                = aggregateInit && resolveType(formal.type, formalType) && formalType.width > 0;
+            const bool literalInit
+                = formal.init->kind == Expr::BITS_LIT && !isPredefinedUnconstrained(formal.type);
+            const bool typed = (aggregateInit || literalInit)
+                               && resolveType(formal.type, formalType) && formalType.width > 0;
             AstNodeExpr* const initp = lowerExpr(
                 *formal.init,
                 typed ? &formalType : baseContext(*formal.init, formal.type, formalType));
@@ -2401,6 +2426,10 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
             initp = makeDefaultValue(decl.flp, declType);
         }
         if (!initp) return false;
+        // An unconstrained string constant takes its bounds from its value
+        if (resolved && !nullRange && declType.width == 0 && isCharacterArray(declType)) {
+            declType = stringType(decl.flp, initp->width() / 8);
+        }
         // An element write rebuilds an array local's whole value, and each read of the
         // local copies that value into the rebuild, so its expression can grow by a
         // factor per write (open-logic's ppcOr). Where the call has a statement sink the

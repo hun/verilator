@@ -115,10 +115,7 @@ AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
     // A string literal whose characters are all logic characters is a bit vector in a
     // logic context, but a string in a character-array context: `"ZU"` is a legal
     // std_logic_vector and a legal `string` (IEEE 1076-2008 9.3.2, 15.7)
-    if (contextp && !expr.spelling.empty()
-        && ((contextp->kind == VType::ARRAY && contextp->elemp
-             && contextp->elemp->typeName == "character")
-            || contextp->typeName == "string")) {
+    if (contextp && !expr.spelling.empty() && isCharacterArray(*contextp)) {
         return makeStringConst(flp, expr.spelling);
     }
     if (!checkLiteralElements(flp, expr, contextp)) return nullptr;
@@ -336,7 +333,10 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
     if (!valuep) return nullptr;
     const VType valueType = typeOfDType(valuep->dtypep());
     // An unconstrained mark leaves the operand's own bounds (IEEE 1076-2008 9.3.6)
-    if (declared != m_types.end() && declared->second.unconstrainedBase) return valuep;
+    if (declared != m_types.end()
+        && (declared->second.unconstrainedBase || !declared->second.dtp)) {
+        return valuep;
+    }
     if (declared != m_types.end()) return resizeExpr(valuep, declared->second, flp);
     // A predefined scalar mark keeps its scalar type (IEEE 1076-2008 9.3.6),
     // so `integer'(x)` stays an integer instead of becoming a vector
@@ -898,7 +898,8 @@ AstNodeExpr* Lowering::lowerArrayRelation(FileLine* flp, const std::string& cmpO
         elem = *structp->elemp;
         elemSigned = elem.kind == VType::INT;
         if (elem.kind != VType::INT && elem.kind != VType::ENUM && elem.kind != VType::BOOLEAN
-            && elem.kind != VType::LOGIC && elem.kind != VType::BIT) {
+            && elem.kind != VType::LOGIC && elem.kind != VType::BIT
+            && elem.typeName != "character") {
             flp->v3error("VHDL: array ordering requires a discrete element type.");
             lp->deleteTree();
             rp->deleteTree();
@@ -1109,6 +1110,13 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
         if (actualType(other, type)) return scalar(type) ? &type : nullptr;
         return contextp && scalar(*contextp) ? contextp : nullptr;
     };
+    // A character literal joined to a string is one element of it
+    const auto characterContext = [&](const Expr& operand, AstNodeExpr* loweredp) {
+        VType type;
+        return op == "&" && actualType(operand, type) && isCharacterArray(type)
+                   ? stringType(expr.flp, 1)
+                   : typeOfLowered(operand, loweredp);
+    };
     const bool aChar = expr.a && expr.a->kind == Expr::CHAR_LIT;
     const bool bChar = expr.b && expr.b->kind == Expr::CHAR_LIT;
     const bool aEnumLit = expr.a && expr.a->kind == Expr::NAME && m_enumConsts.count(expr.a->text);
@@ -1130,13 +1138,13 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
     } else if (bChar && !aChar) {
         lp = lowerTypedOperand(*expr.a, scalarContext(*expr.a, *expr.b));
         if (!lp) return false;
-        const VType lctx = typeOfLowered(*expr.a, lp);
+        const VType lctx = characterContext(*expr.a, lp);
         const bool charCode = op != "&" || isCharacterArrayOperand(*expr.a);
         rp = lowerExpr(*expr.b, logicalOp || !charCode ? nullptr : &lctx);
     } else if (aChar && !bChar) {
         rp = lowerTypedOperand(*expr.b, scalarContext(*expr.b, *expr.a));
         if (!rp) return false;
-        const VType rctx = typeOfLowered(*expr.b, rp);
+        const VType rctx = characterContext(*expr.b, rp);
         const bool charCode = op != "&" || isCharacterArrayOperand(*expr.b);
         lp = lowerExpr(*expr.a, logicalOp || !charCode ? nullptr : &rctx);
     } else if (aEnumLit != bEnumLit) {
@@ -1203,8 +1211,13 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
                 = arithmeticOp && aggregateOperand && !aggregateHasOthers(untyped);
             // An unconstrained base type gives an aggregate the index range of its own choices,
             // even when the known operand is a constrained subtype of it (IEEE 1076-2008 9.3.3.3)
-            VType ctxType = op == "&" ? (lowerLeftFirst ? aType : bType) : known;
-            if (known.unconstrainedBase && aggregateOperand && !aggregateHasOthers(untyped)) {
+            const VType& declared = lowerLeftFirst ? aType : bType;
+            const bool stringOperand = isCharacterArray(declared);
+            VType ctxType = op == "&"       ? declared
+                            : stringOperand ? stringType(expr.flp, known.width / 8)
+                                            : known;
+            if ((known.unconstrainedBase || stringOperand) && aggregateOperand
+                && !aggregateHasOthers(untyped)) {
                 ctxType.width = 0;
             }
             const VType* const ctxp
@@ -2359,7 +2372,28 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     const std::string cmpOp = op[0] == '?' ? op.substr(1) : op;
     const bool relational = cmpOp == "=" || cmpOp == "/=" || cmpOp == "<" || cmpOp == "<="
                             || cmpOp == ">" || cmpOp == ">=";
-    if (relational) return lowerRelation(flp, expr, cmpOp, ops, bitDtp);
+    if (relational) {
+        // The packed value of a string is a plain vector, which compares as a number
+        VType declared;
+        if ((actualType(*expr.a, declared) && isCharacterArray(declared))
+            || (actualType(*expr.b, declared) && isCharacterArray(declared))) {
+            // A function that returns strings of different lengths pads the shorter ones on
+            // the left, so its result has no length of its own
+            const auto padded = [](AstNodeExpr* valuep) {
+                return VN_IS(valuep, Cond)
+                       && valuep->exists([](const AstExtend*) { return true; });
+            };
+            if (lt.width && rt.width && (padded(lp) || padded(rp))) {
+                const VType common = stringType(flp, std::max(lt.width, rt.width) / 8);
+                lp = resizeExpr(lp, common, flp);
+                rp = resizeExpr(rp, common, flp);
+                lt.width = rt.width = common.width;
+            }
+            lt = stringType(flp, lt.width / 8);
+            rt = stringType(flp, rt.width / 8);
+        }
+        return lowerRelation(flp, expr, cmpOp, ops, bitDtp);
+    }
     if (op == "&") return lowerConcat(flp, expr, ops);
     if (logicalOp) return lowerLogicalBinary(flp, op, ops);
     if (op == "sll" || op == "srl" || op == "sla" || op == "sra" || op == "rol" || op == "ror") {
@@ -3819,6 +3853,20 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
         return ok;
     }
     case Expr::SELECTED: {
+        std::string pkgName;
+        if (expr.a && packageNameOf(*expr.a, pkgName)) {
+            const PackageInfo& info = m_packagesp->packages.at(pkgName);
+            const auto constIt = info.constTypes.find(expr.text);
+            const auto signalIt = info.signals.find(expr.text);
+            if (constIt != info.constTypes.end()) {
+                out = constIt->second;
+            } else if (signalIt != info.signals.end()) {
+                out = signalIt->second.type;
+            } else {
+                return false;
+            }
+            return true;
+        }
         VType prefixType;
         if (!expr.a || !typeOfDesignator(*expr.a, prefixType)) return false;
         if (prefixType.kind != VType::RECORD) return false;
