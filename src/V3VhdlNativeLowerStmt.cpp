@@ -234,7 +234,7 @@ bool Lowering::aggregateBounds(const Expr& agg, int64_t& low, int64_t& high) con
             if (choicep->kind == Expr::SLICE) {
                 int64_t left = 0;
                 int64_t right = 0;
-                if (!staticInt(choicep->b, left) || !staticInt(choicep->c, right)) return false;
+                if (!staticIndexes(choicep->b, choicep->c, left, right)) return false;
                 include(left, right);
                 continue;
             }
@@ -1113,7 +1113,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     if (stmt.target->kind == Expr::SLICE && stmt.target->b && stmt.target->c) {
         int64_t left = 0;
         int64_t right = 0;
-        if (staticIntFold(stmt.target->b, left) && staticIntFold(stmt.target->c, right)) {
+        if (staticIndexesFold(stmt.target->b, stmt.target->c, left, right)) {
             const bool empty = stmt.target->text == "downto" ? left < right : left > right;
             if (empty) return nullptr;
         }
@@ -2439,7 +2439,7 @@ AstNodeStmt* Lowering::lowerFor(const Stmt& stmt) {
                 up = !up;
             }
         }
-    } else if (!staticInt(stmt.b, left) || !staticInt(stmt.c, right)) {
+    } else if (!staticIndexes(stmt.b, stmt.c, left, right)) {
         // A sequential loop evaluates its bounds when it is reached, so they may read a
         // signal: run the loop at run time instead of unrolling it
         return lowerForRuntime(stmt);

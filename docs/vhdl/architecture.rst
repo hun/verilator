@@ -212,6 +212,14 @@ actuals and then by the type the context expects, and only to choose: a
 candidate is excluded only when more than one is visible, so a single candidate
 is never validated by the filter.
 
+**Run-time bounds.** The body of a subprogram folds the bounds of its formals, unrolls loops
+over them and sizes its locals by them, but those of the actual ``v(i to i + 3)`` are not
+static. ``takeOrigin`` therefore records the low bound as an origin and gives the formal
+bounds near a large placeholder of that origin. ``evalIndex`` folds sums and differences of
+such integers, so an index relative to the formal's own bounds selects a static element, and
+two indexes of one origin compare. ``evalInt``, which everything else uses, does not fold a
+value that is relative to an origin: ``lowerExpr`` then adds the origin's run-time value.
+
 **Statements.** ``lowerStmt`` dispatches to the lowering for each form. A
 process with a sensitivity list becomes a V3 always block that runs on a change
 of each listed signal, plus an ``AstInitialStatic`` copy of the body for its

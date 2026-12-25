@@ -42,6 +42,10 @@ namespace vhdlnative {
 static constexpr int64_t MAX_FOLD_ITERATIONS = 4096;
 //! Maximum loop iterations one function call runs in place (Lowering::execFuncStatic)
 static constexpr int64_t MAX_EXEC_ITERATIONS = 1 << 20;
+//! Placeholder of the first run-time origin of an index range (Lowering::m_origins)
+static constexpr int64_t FIRST_ORIGIN = 1713500000;
+//! Distance between two placeholders, which bounds the length of the ranges
+static constexpr int64_t ORIGIN_SPAN = 1 << 16;
 static constexpr int MAX_RECURSION_DEPTH = 64;  // Nested inlinings of one function
 //! Largest value of a function local kept as an expression where its call has a statement
 //! sink; a larger one is held in a temporary
@@ -689,6 +693,11 @@ class Lowering final {
     LayeredSet<std::set<std::string>> m_stdUses;
     //! Element structure of an array dtype, including a function result's return type
     std::map<AstNodeDType*, VType> m_arrayDtypes;
+    //! The low bounds that are only known at run time of formals whose actual is a slice
+    //! `v(i to i + 3)`. A folded integer near the placeholder of an origin is that origin
+    //! plus a constant, so the bounds and what is computed from them stay static: an index
+    //! relative to them selects a static element. Any other use adds the origin's value.
+    std::vector<AstNodeExpr*> m_origins;
     //! The enumeration type behind a dtype; its literal list is built once per dtype
     mutable std::map<AstNodeDType*, VType> m_enumDtypes;
     //! The array structure of one lowering of an expression, which its packed dtype loses
@@ -1215,7 +1224,36 @@ class Lowering final {
     //! The index range an array attribute names: `A'HIGH(2)` is the second one, and an
     //! attribute written without an index is the first, IEEE 1076-2008 16.2.3
     const VType* indexRangeLevel(const Expr& expr, const VType& type) const;
-    bool evalInt(const Expr& expr, int64_t& value) const;
+    //! The origin that a folded index is relative to, or -1
+    int originOf(int64_t value) const {
+        const int64_t offset = value - (FIRST_ORIGIN - ORIGIN_SPAN / 2);
+        if (offset < 0 || offset >= static_cast<int64_t>(m_origins.size()) * ORIGIN_SPAN)
+            return -1;
+        return static_cast<int>(offset / ORIGIN_SPAN);
+    }
+    //! Integer value, which may be relative to an origin
+    bool evalIndex(const Expr& expr, int64_t& value) const;
+    //! Two static bounds that both are relative to the same origin, or to none
+    bool staticIndexesFold(const ExprP& leftp, const ExprP& rightp, int64_t& left, int64_t& right);
+    bool staticIndexes(const ExprP& leftp, const ExprP& rightp, int64_t& left,
+                       int64_t& right) const {
+        return leftp && rightp && evalIndex(*leftp, left) && evalIndex(*rightp, right)
+               && originOf(left) == originOf(right);
+    }
+    //! The value of a folded index at run time
+    AstNodeExpr* makeIndex(FileLine* flp, int64_t value) const;
+    //! A folded index to bind to a local, null when the expression is relative to no origin
+    AstConst* relativeIndex(const Expr& expr) const;
+    bool takeOrigin(const Expr& actual, VType& type);
+    //! Type of a lowered value, with its bounds also when they are only known at run time
+    VType typeOfValue(const Expr& expr, AstNodeExpr* nodep) {
+        VType type = typeOfLowered(expr, nodep);
+        takeOrigin(expr, type);
+        return type;
+    }
+    bool evalInt(const Expr& expr, int64_t& value) const {
+        return evalIndex(expr, value) && originOf(value) < 0;
+    }
     bool evalIntName(const Expr& expr, int64_t& value) const;
     bool evalIntAttribute(const Expr& expr, int64_t& value) const;
     bool evalAttrArgument(const Expr& expr, const VType& type, int64_t& value) const;
@@ -1448,6 +1486,12 @@ class Lowering final {
     bool sliceWidth(const Expr& left, const Expr& right, bool ascending, int64_t& width) const {
         const ExprP leftCopy = substVars(left);
         const ExprP rightCopy = substVars(right);
+        int64_t first = 0;
+        int64_t last = 0;
+        if (staticIndexes(leftCopy, rightCopy, first, last)) {
+            width = (ascending ? last - first : first - last) + 1;
+            return width > 0;
+        }
         const Expr& hip = ascending ? *rightCopy : *leftCopy;
         const Expr& lop = ascending ? *leftCopy : *rightCopy;
         const Expr* hiAtomp = nullptr;
@@ -1928,6 +1972,9 @@ class Lowering final {
     AstNodeExpr* lowerSelectedExpr(const Expr& expr);
     const VType* typeOfName(const Expr& expr) const;
     const VType* discreteRangeType(const Expr& expr) const;
+    AstNodeExpr* elementOffset(FileLine* flp, AstNodeExpr* indexp, const VType& arrayType);
+    bool dynamicSliceType(const Expr& slice, const VType& baseType, VType& out) const;
+    const Expr& indexedPrefix(const Expr& expr) const;
     bool typeOfDesignator(const Expr& expr, VType& out) const;
     bool packageNameOf(const Expr& prefix, std::string& name) const;
     bool namesPackageFunction(const Expr& expr) const;
@@ -2208,8 +2255,10 @@ class Lowering final {
                                    const SubprogramRef* forcedp = nullptr);
     bool bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env);
     void noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep);
-    AstNodeExpr* adoptCallResultType(AstNodeExpr* resultp, const SubprogramDecl& subp,
-                                     const VType& retType, const VType* contextp, FileLine* flp);
+    void noteCallType(const Expr& call, AstNodeExpr* resultp, VType type);
+    AstNodeExpr* adoptCallResultType(AstNodeExpr* resultp, const Expr& call,
+                                     const SubprogramDecl& subp, const VType& retType,
+                                     const VType* contextp);
     AstNodeExpr* evalFuncBlock(const std::vector<StmtP>& stmts, std::size_t index, InlineEnv& env,
                                const InlineCont& cont, const InlineCont* exitContp, int depth);
     bool evalFuncVarAssign(const Stmt& stmt);
@@ -2294,7 +2343,10 @@ public:
         , m_modulesp{modulesp}
         , m_packagesp{packagesp}
         , m_designp{designp} {}
-    ~Lowering() = default;
+    ~Lowering() {
+        for (AstNodeExpr* const originp : m_origins) originp->deleteTree();
+    }
+    VL_UNCOPYABLE(Lowering);
 
     bool emit(const EntityUnit& entity, const Architecture& arch, AstModule* modp,
               const GenericBindings* bindingsp = nullptr,

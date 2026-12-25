@@ -819,7 +819,14 @@ AstNodeExpr* Lowering::lowerExternalName(const Expr& expr) {
 }
 
 AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
-    AstNodeExpr* const resultp = lowerExprKind(expr, contextp);
+    AstNodeExpr* resultp = lowerExprKind(expr, contextp);
+    // An index folded relative to an origin gets its value
+    AstConst* const constp = VN_CAST(resultp, Const);
+    if (constp && !m_origins.empty() && expr.kind != Expr::INT_LIT && constp->width() == 32
+        && typeOfDType(constp->dtypep()).isInt() && originOf(constp->num().toSInt()) >= 0) {
+        resultp = makeIndex(expr.flp, constp->num().toSInt());
+        constp->deleteTree();
+    }
     // Without a value the caller drops its statement, which must not go unnoticed
     if (!resultp && !V3Error::errorCount()) {
         unsupportedError(expr.flp, "expression that the frontend cannot lower");
@@ -3335,47 +3342,53 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
         return new AstVarRef{flp, varp, write ? VAccess::WRITE : VAccess::READ};
     }
     if (expr.kind == Expr::INDEX || expr.kind == Expr::SLICE) {
-        if (!expr.a
-            || (expr.a->kind != Expr::NAME && expr.a->kind != Expr::INDEX
-                && expr.a->kind != Expr::SLICE && expr.a->kind != Expr::SELECTED
-                && expr.a->kind != Expr::CALL)) {
+        const Expr& prefix = indexedPrefix(expr);
+        if (prefix.kind != Expr::NAME && prefix.kind != Expr::INDEX && prefix.kind != Expr::SLICE
+            && prefix.kind != Expr::SELECTED && prefix.kind != Expr::CALL) {
             unsupportedError(flp, "selection of a non-name expression");
             return nullptr;
         }
         // A slice of a function result is an expression, not a variable designator
         const bool expressionPrefix
-            = expr.a->kind == Expr::CALL
-              || (expr.a->kind == Expr::INDEX && expr.a->a && expr.a->a->kind == Expr::NAME
-                  && (m_subprograms.count(expr.a->a->text) || isIntrinsic(expr.a->a->text)
-                      || isConversion(expr.a->a->text) || m_types.count(expr.a->a->text)));
+            = prefix.kind == Expr::CALL
+              || (prefix.kind == Expr::INDEX && prefix.a && prefix.a->kind == Expr::NAME
+                  && (m_subprograms.count(prefix.a->text) || isIntrinsic(prefix.a->text)
+                      || isConversion(prefix.a->text) || m_types.count(prefix.a->text)));
         AstNodeExpr* const basep
-            = expressionPrefix ? lowerExpr(*expr.a, nullptr) : lowerDesignator(*expr.a, write);
+            = expressionPrefix ? lowerExpr(prefix, nullptr) : lowerDesignator(prefix, write);
         if (!basep) return nullptr;
         // Prefer the declared type: it keeps the element width of an array type
         VType baseType;
-        if (!typeOfDesignator(*expr.a, baseType)) {
+        if (!typeOfDesignator(prefix, baseType)) {
             // An array a function returns is typed by its declared return type, which the
             // returned value's own data type does not carry: `f(x)(0)` selects an
             // element, not a bit. A call with arguments reaches here as an index whose
             // prefix is the name
             const bool callPrefix
-                = expr.a->kind == Expr::CALL
-                  || (expr.a->kind == Expr::INDEX && expr.a->a && expr.a->a->kind == Expr::NAME
-                      && m_subprograms.count(expr.a->a->text));
-            const ExprP noFormalsp = callPrefix ? indexOfNoFormalCall(*expr.a) : nullptr;
+                = prefix.kind == Expr::CALL
+                  || (prefix.kind == Expr::INDEX && prefix.a && prefix.a->kind == Expr::NAME
+                      && m_subprograms.count(prefix.a->text));
+            const ExprP noFormalsp = callPrefix ? indexOfNoFormalCall(prefix) : nullptr;
             const SubprogramDecl* const subp
-                = callPrefix ? resolveCall(noFormalsp ? *noFormalsp->a : *expr.a, true, nullptr)
+                = callPrefix ? resolveCall(noFormalsp ? *noFormalsp->a : prefix, true, nullptr)
                              : nullptr;
             const auto typeIt = subp ? m_types.find(subp->returnType.mark) : m_types.end();
+            const auto exprIt = m_exprTypes.find(&prefix);
             const auto shapeIt = m_arrayDtypes.find(basep->dtypep());
-            if (shapeIt != m_arrayDtypes.end() && shapeIt->second.width == basep->width()
-                && shapeIt->second.isVector()) {
+            const VType* const callTypep
+                = exprIt != m_exprTypes.end() && exprIt->second.nodep == basep
+                      ? &exprIt->second.type
+                      : nullptr;
+            if (callTypep && callTypep->kind == VType::ARRAY) {
+                baseType = *callTypep;
+            } else if (shapeIt != m_arrayDtypes.end() && shapeIt->second.width == basep->width()
+                       && shapeIt->second.isVector()) {
                 baseType = shapeIt->second;  // The shape the body returned
             } else if (subp && typeIt != m_types.end() && typeIt->second.kind == VType::ARRAY
                        && !subp->returnType.hasRange && subp->returnType.constraintMark.empty()) {
                 baseType = typeIt->second;  // The element width survives only in the type
             } else {
-                baseType = typeOfDType(basep->dtypep());
+                baseType = callTypep ? *callTypep : typeOfDType(basep->dtypep());
             }
         }
         return lowerSel(expr, basep, baseType);
@@ -3419,7 +3432,7 @@ bool Lowering::sliceBound(const ExprP& exprp, const std::string& prefix, const V
     const ExprP boundp = substVars(*exprp);
     // A bound can name a constant whose value only a folded call provides, e.g. a slice of
     // a fixed number of address bits next to a base address
-    if (staticIntFold(boundp, out)) return true;
+    if (evalIndex(*boundp, out) || staticIntFold(boundp, out)) return true;
     if (boundp->kind == Expr::PAREN && boundp->a) {
         return sliceBound(boundp->a, prefix, baseType, out);
     }
@@ -3509,6 +3522,15 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
             levelElem.dtp = findBasic(flp, levelType.kwd);
         }
         const int levelWidth = levelType.elemWidth;
+        int64_t relative = 0;
+        if (originOf(levelType.right) >= 0 && evalIndex(*expr.args[ai], relative)
+            && originOf(relative) == originOf(levelType.right)) {
+            const int offset = levelType.indexOffset(static_cast<int>(relative));
+            AstSel* const selp = new AstSel{flp, curp, offset * levelWidth, levelWidth};
+            curp = packedElementValue(flp, selp, levelElem);
+            levelType = levelElem;
+            continue;
+        }
         AstNodeExpr* indexp = lowerIntExpr(*expr.args[ai]);
         if (!indexp) {
             curp->deleteTree();
@@ -3534,20 +3556,8 @@ AstNodeExpr* Lowering::lowerIndexChain(const Expr& expr, AstNodeExpr* basep,
                 indexp = makeIntConst(flp, position);
             }
         }
-        // The right bound is the least significant element in either direction
-        AstNodeExpr* offsetp = indexp;
-        if (levelType.ascending) {
-            offsetp = new AstSub{flp, makeIntConst(flp, levelType.right), indexp};
-        } else if (levelType.right != 0) {
-            offsetp = new AstSub{flp, indexp, makeIntConst(flp, levelType.right)};
-        }
-        offsetp->dtypep(findBasic(flp, VBasicDTypeKwd::INT));
-        if (levelWidth != 1) {
-            AstNodeExpr* const scaledp = new AstMul{flp, offsetp, makeIntConst(flp, levelWidth)};
-            scaledp->dtypep(findBasic(flp, VBasicDTypeKwd::INT));
-            offsetp = scaledp;
-        }
-        AstSel* const selp = new AstSel{flp, curp, offsetp, levelWidth};
+        AstSel* const selp
+            = new AstSel{flp, curp, elementOffset(flp, indexp, levelType), levelWidth};
         curp = packedElementValue(flp, selp, levelElem);
         levelType = levelElem;
     }
@@ -3566,29 +3576,72 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
         basep->deleteTree();
         return nullptr;
     }
-    int64_t count = 0;
-    if (!sliceWidth(*expr.b, *expr.c, ascendingSlice, count)) {
+    VType sliceType;
+    if (!dynamicSliceType(expr, baseType, sliceType)) {
         unsupportedError(flp, "non-static slice width");
         basep->deleteTree();
         return nullptr;
     }
-    AstNodeExpr* rightp = lowerIntExpr(*expr.c);
+    AstNodeExpr* const rightp = lowerIntExpr(*expr.c);
     if (!rightp) {
         basep->deleteTree();
         return nullptr;
     }
     // The right operand is the selection's least significant element
-    AstNodeExpr* offsetp = rightp;
-    if (baseType.ascending) {
-        offsetp = new AstSub{flp, makeIntConst(flp, baseType.right), rightp};
-    } else if (baseType.right != 0) {
-        offsetp = new AstSub{flp, rightp, makeIntConst(flp, baseType.right)};
-    }
-    offsetp->dtypep(findBasic(flp, VBasicDTypeKwd::INT));
-    const int width = static_cast<int>(count) * baseType.elemWidth;
-    AstSel* const selp = new AstSel{flp, basep, offsetp, width};
-    selp->dtypep(findVectorWidth(flp, baseType.kwd, baseType.signing, width));
+    AstSel* const selp
+        = new AstSel{flp, basep, elementOffset(flp, rightp, baseType), sliceType.width};
+    selp->dtypep(sliceType.dtp);
+    m_exprTypes[&expr] = LoweredType{selp, sliceType};
     return selp;
+}
+
+//! Bit offset of the element at a run-time index, from the least significant element
+AstNodeExpr* Lowering::elementOffset(FileLine* flp, AstNodeExpr* indexp, const VType& arrayType) {
+    AstNodeDType* const intDtp = findBasic(flp, VBasicDTypeKwd::INT);
+    AstNodeExpr* offsetp = indexp;
+    // The right bound is the least significant element in either direction
+    if (arrayType.ascending) {
+        offsetp = new AstSub{flp, makeIndex(flp, arrayType.right), indexp};
+    } else if (arrayType.right != 0) {
+        offsetp = new AstSub{flp, indexp, makeIndex(flp, arrayType.right)};
+    }
+    offsetp->dtypep(intDtp);
+    if (arrayType.elemWidth != 1) {
+        offsetp = new AstMul{flp, offsetp, makeIntConst(flp, arrayType.elemWidth)};
+        offsetp->dtypep(intDtp);
+    }
+    return offsetp;
+}
+
+//! Type of a slice whose bounds are only known at run time. Its length is static, and its
+//! bounds count from zero in the direction of the array.
+bool Lowering::dynamicSliceType(const Expr& slice, const VType& baseType, VType& out) const {
+    int64_t count = 0;
+    if (!slice.b || !slice.c || !baseType.isVector()
+        || !sliceWidth(*slice.b, *slice.c, slice.text != "downto", count)) {
+        return false;
+    }
+    const int last = static_cast<int>(count) - 1;
+    out = baseType;
+    out.runtimeBounds = true;
+    out.left = baseType.ascending ? 0 : last;
+    out.right = baseType.ascending ? last : 0;
+    out.width = out.elemWidth * static_cast<int>(count);
+    out.dtp = findVectorWidth(slice.flp, out.kwd, out.signing, out.width);
+    return true;
+}
+
+//! The prefix that an index or slice of `expr` selects from. The elements of a slice keep
+//! their indices, so a slice whose bounds are only known at run time is looked through.
+const Expr& Lowering::indexedPrefix(const Expr& expr) const {
+    const Expr* prefixp = expr.a.get();
+    int64_t bound = 0;
+    int64_t bound2 = 0;
+    while (prefixp->kind == Expr::SLICE && prefixp->c
+           && !staticIndexes(prefixp->b, prefixp->c, bound, bound2)) {
+        prefixp = prefixp->a.get();
+    }
+    return *prefixp;
 }
 
 //! Whether the declarations fix the direction of an object, rather than an actual or the
@@ -3616,6 +3669,12 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
     if (elemWidth <= 0) {
         // An array of unconstrained elements has no element width to select
         unsupportedError(flp, "index of an array with an unconstrained element");
+        basep->deleteTree();
+        return nullptr;
+    }
+    if (baseType.runtimeBounds) {
+        // Longer than takeOrigin supports
+        unsupportedError(flp, "element or slice of a value whose bounds are not static");
         basep->deleteTree();
         return nullptr;
     }
@@ -3662,8 +3721,20 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
             basep->deleteTree();
             return nullptr;
         }
-        return sliceOf(flp, basep, baseType, elemWidth, static_cast<int>(hi), static_cast<int>(lo),
-                       expr.text != "downto");
+        const bool ascending = expr.text != "downto";
+        AstNodeExpr* const slicep = sliceOf(flp, basep, baseType, elemWidth, static_cast<int>(hi),
+                                            static_cast<int>(lo), ascending);
+        if (slicep) {
+            // A bound may be static by the value a variable has here, which its name is not
+            VType type = baseType;
+            type.left = static_cast<int>(ascending ? lo : hi);
+            type.right = static_cast<int>(ascending ? hi : lo);
+            type.ascending = ascending;
+            type.width = slicep->width();
+            type.dtp = slicep->dtypep();
+            m_exprTypes[&expr] = LoweredType{slicep, type};
+        }
+        return slicep;
     }
     return lowerDynamicSlice(expr, basep, baseType);
 }
@@ -3681,6 +3752,7 @@ bool Lowering::staticSliceRange(const Expr& expr, const VType& baseType, int64_t
         || !sliceBound(expr.c, prefix, baseType, rightValue)) {
         return false;
     }
+    if (originOf(leftValue) != originOf(rightValue)) return false;
     const bool downto = expr.text == "downto";
     hi = downto ? leftValue : rightValue;
     lo = downto ? rightValue : leftValue;
@@ -3740,7 +3812,7 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
     // The value is evaluated once and zero-extended, so every guarded write can take its
     // own part of it (VHDL requires it to be exactly as wide as the slice)
     VType wideType = vectorType(flp, baseType.kwd, baseType.signing, maxCount * elemWidth);
-    AstNodeExpr* valuep = lowerExpr(*stmt.value, &wideType);
+    AstNodeExpr* valuep = lowerExpr(*stmt.value, &baseType);
     if (!valuep) {
         basep->deleteTree();
         rightp->deleteTree();
@@ -3761,13 +3833,7 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
     m_modp->addStmtsp(countVarp);
     AstNodeStmt* headp = new AstAssign{flp, new AstVarRef{flp, countVarp, VAccess::WRITE}, countp};
     // The right operand is the selection's least significant element
-    AstNodeExpr* offsetp = rightp->cloneTree(false);
-    if (baseType.ascending) {
-        offsetp = new AstSub{flp, makeIntConst(flp, baseType.right), offsetp};
-    } else if (baseType.right != 0) {
-        offsetp = new AstSub{flp, offsetp, makeIntConst(flp, baseType.right)};
-    }
-    offsetp->dtypep(intT.dtp);
+    AstNodeExpr* const offsetp = elementOffset(flp, rightp, baseType);
     for (int i = 0; i < maxCount; ++i) {
         AstNodeExpr* const condp
             = new AstGt{flp, new AstVarRef{flp, countVarp, VAccess::READ}, makeIntConst(flp, i)};
@@ -3787,7 +3853,7 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
             headp, new AstIf{flp, condp, assignp, nullptr});
     }
     basep->deleteTree();
-    rightp->deleteTree();
+    offsetp->deleteTree();
     leftp->deleteTree();
     valuep->deleteTree();
     return headp;
@@ -3924,7 +3990,7 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
     case Expr::INDEX:
     case Expr::SLICE: {
         VType prefixType;
-        if (!expr.a || !typeOfDesignator(*expr.a, prefixType)) return false;
+        if (!expr.a || !typeOfDesignator(indexedPrefix(expr), prefixType)) return false;
         if (!prefixType.isVector()) return false;
         // A slice comes from an attribute range or from a subtype mark: `a'range`,
         // `a(a'range)`, `a(some_range_t)`
@@ -3972,8 +4038,7 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
             right = markp->right;
             ascending = markp->ascending;
         } else {
-            if (!expr.b || !expr.c) return false;
-            if (!staticInt(expr.b, left) || !staticInt(expr.c, right)) return false;
+            if (!staticIndexes(expr.b, expr.c, left, right)) return false;
         }
         out = prefixType;
         out.left = static_cast<int>(left);
@@ -3991,7 +4056,7 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
 VType Lowering::typeOfTarget(const Expr& target, AstNodeExpr* lhsp) const {
     VType type;
     if (typeOfDesignator(target, type)) return type;
-    return typeOfDType(lhsp->dtypep());
+    return typeOfLowered(target, lhsp);
 }
 
 const VType* Lowering::typeOfName(const Expr& expr) const {
@@ -4478,6 +4543,19 @@ AstNodeExpr* Lowering::lowerAttr(const Expr& expr) {
 //! Slice elements hi..lo (inclusive, hi >= lo) out of an array-typed value
 AstNodeExpr* Lowering::sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType,
                                int elemWidth, int hi, int lo, bool ascending) {
+    if (originOf(hi) != originOf(baseType.right)) {
+        // Where the slice is in the array is only known at run time
+        if (ascending != baseType.ascending) {
+            unsupportedError(flp, "slice against the array direction with non-static bounds");
+            basep->deleteTree();
+            return nullptr;
+        }
+        AstNodeExpr* const lsbp
+            = elementOffset(flp, makeIndex(flp, ascending ? hi : lo), baseType);
+        AstSel* const selp = new AstSel{flp, basep, lsbp, (hi - lo + 1) * elemWidth};
+        selp->dtypep(findVectorWidth(flp, baseType.kwd, baseType.signing, selp->widthConst()));
+        return selp;
+    }
     // Element offsets from the least significant end; the higher index is not
     // necessarily the more significant element for an ascending array
     const int offsetHi = baseType.indexOffset(hi);
@@ -4840,9 +4918,7 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
                 bool rangeAscending = true;
                 if (choicep->kind == Expr::SLICE) {
                     // The bounds may be folded calls, e.g. `(log2(SIZE) - 1 downto 0 => '0')`
-                    if (!staticIntFold(choicep->b, low) || !staticIntFold(choicep->c, high)) {
-                        return refuse();
-                    }
+                    if (!staticIndexesFold(choicep->b, choicep->c, low, high)) { return refuse(); }
                     range = true;
                     rangeAscending = choicep->text == "to";
                 } else if (choicep->kind == Expr::ATTR
@@ -4905,7 +4981,9 @@ bool Lowering::deriveAggregateType(const Expr& expr, VType& out) {
     out.left = static_cast<int>(ascending ? lo : hi);
     out.right = static_cast<int>(ascending ? hi : lo);
     out.ascending = ascending;
-    out.dtp = findVector(flp, elemKwd, VSigning::UNSIGNED, out.left, out.right, ascending);
+    if (originOf(lo) < 0) {
+        out.dtp = findVector(flp, elemKwd, VSigning::UNSIGNED, out.left, out.right, ascending);
+    }
     return true;
 }
 
@@ -5093,7 +5171,8 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                 int64_t left = 0;
                 int64_t right = 0;
                 // A bound may be a folded call, e.g. `(log2(SIZE) - 1 downto 0 => '0')`
-                if (!staticIntFold(choicep->b, left) || !staticIntFold(choicep->c, right)) {
+                if (!staticIndexesFold(choicep->b, choicep->c, left, right)
+                    || originOf(left) != originOf(type.right)) {
                     unsupportedError(flp, "non-static aggregate choice range");
                     return false;
                 }
@@ -5104,7 +5183,8 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                 && (choicep->text == "range" || choicep->text == "reverse_range") && choicep->a) {
                 // The range of an object, e.g. `a'range`
                 VType rangeType;
-                if (!typeOfDesignator(*choicep->a, rangeType) || !rangeType.isVector()) {
+                if (!typeOfDesignator(*choicep->a, rangeType) || !rangeType.isVector()
+                    || originOf(rangeType.right) != originOf(type.right)) {
                     unsupportedError(flp, "non-static aggregate choice range");
                     return false;
                 }
@@ -5112,7 +5192,7 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
                 continue;
             }
             int64_t index = 0;
-            if (!staticInt(choicep, index)) {
+            if (!evalIndex(*choicep, index) || originOf(index) != originOf(type.right)) {
                 unsupportedError(flp, "non-static aggregate choice");
                 return false;
             }

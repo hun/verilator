@@ -165,6 +165,13 @@ parameter. ``std_logic`` and its vectors start at 0 by default, where VHDL start
 ``'U'``. An index is not checked, so one that still holds ``integer'left`` stops a VHDL
 simulation, while the model reads or writes some element of the array, or none.
 
+A subprogram called with a slice such as ``v(i to i + 3)``, where ``i`` is a signal or a
+variable, sees the bounds the slice has at run time, so ``s(2)``, ``s(k)`` and ``s'left`` of
+its formal give what VHDL gives. The length of the slice has to be static. Elements of a
+formal cannot be selected when the slice has more than 16384 of them.
+In a design unit with such a call, a named integer constant from 1713467232 up to 65536 times
+the number of different slice positions above that is misread, without a diagnostic.
+
 A signal that a concurrent assignment or an instance drives gets its first value when the model
 settles. A process that reads it at time zero, before any ``wait``, may read 0 instead of
 ``T'left``.

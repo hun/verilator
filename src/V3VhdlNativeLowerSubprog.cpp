@@ -771,8 +771,14 @@ bool Lowering::actualTypeName(const Expr& expr, VType& out) const {
         }
     }
     if (typeOfDesignator(expr, out)) return true;
-    // A slice of a string is one whatever its length
-    if (expr.kind == Expr::SLICE) return actualType(*expr.a, out) && isCharacterArray(out);
+    if (expr.kind == Expr::SLICE) {
+        VType base;
+        if (!actualType(*expr.a, base)) return false;
+        if (dynamicSliceType(expr, base, out)) return true;
+        // A slice of a string is one whatever its length
+        out = base;
+        return isCharacterArray(out);
+    }
     if (expr.kind == Expr::SELECTED) return packageCallType(expr, out);
     if (expr.kind != Expr::NAME) return false;
     if (m_subprograms.count(expr.text)) {
@@ -1932,6 +1938,7 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             && !(haveActualType && binding.type.kind == VType::ARRAY
                  && binding.type.elemWidth == 8)) {
             binding.type = stringType(formalp->flp, actualp->width() / 8);
+            binding.type.runtimeBounds = typeOfLowered(actual, actualp).runtimeBounds;
         } else if (!haveActualType) {
             if (ctxp) {
                 binding.type = *ctxp;
@@ -1954,10 +1961,14 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
         // A constrained array formal indexes by its own bounds, whatever the actual's are
         // (IEEE 1076-2008 5.3.2.2); an unconstrained one takes the actual's
         if (haveFormalType && formalType.isVector() && binding.type.isVector()
-            && !formalType.unconstrainedBase && formalType.length() == binding.type.length()) {
+            && formalType.width > 0 && formalType.length() == binding.type.length()) {
             binding.type.left = formalType.left;
             binding.type.right = formalType.right;
             binding.type.ascending = formalType.ascending;
+            binding.type.runtimeBounds = false;
+        } else if (!takeOrigin(actual, binding.type)) {
+            binding.exprp->deleteTree();
+            return false;
         }
         if (asLvalue && formalp->mode == PortMode::OUT && formalp->cls == FormalDecl::SIGNAL) {
             // Reading an out signal formal before return would see the actual's old value
@@ -2393,7 +2404,7 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
                 valuep->dtypep(aliasType.dtp);
                 binding.type = aliasType;
             } else {
-                binding.type = typeOfDType(valuep->dtypep());
+                binding.type = typeOfValue(*alias.designator, valuep);
             }
             hideOuterName(alias.name);
             bindName(env, alias.name, std::move(binding));
@@ -2412,7 +2423,8 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
         const bool nullRange
             = resolved && decl.type.hasRange && declType.isVector() && declType.length() == 0;
         if (decl.init && !nullRange) {
-            initp = lowerExpr(*decl.init, resolved ? &declType : nullptr);
+            initp = relativeIndex(*decl.init);
+            if (!initp) initp = lowerExpr(*decl.init, resolved ? &declType : nullptr);
         } else if (resolved && declType.kind == VType::LINE) {
             // A fold prints nothing, so the text the body collects is not kept
             for (const auto& name : decl.names) m_foldedLines.insert(name.first);
@@ -2430,6 +2442,17 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
         // An unconstrained string constant takes its bounds from its value
         if (resolved && !nullRange && declType.width == 0 && isCharacterArray(declType)) {
             declType = stringType(decl.flp, initp->width() / 8);
+        }
+        VType localType = resolved ? declType : typeOfDType(initp->dtypep());
+        if (decl.init && localType.isVector() && !decl.type.hasRange
+            && decl.type.constraintMark.empty()
+            && (isUnconstrainedMark(decl.type.mark) || localType.unconstrainedBase)) {
+            const VType initType = typeOfValue(*decl.init, initp);
+            if (originOf(initType.right) >= 0) {
+                localType.left = initType.left;
+                localType.right = initType.right;
+                localType.ascending = initType.ascending;
+            }
         }
         // An element write rebuilds an array local's whole value, and each read of the
         // local copies that value into the rebuild, so its expression can grow by a
@@ -2450,14 +2473,14 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
                                       resizeExpr(initp->cloneTree(false), declType, decl.flp)));
                 InlineBinding binding{new AstVarRef{decl.flp, varp, VAccess::READ}, true, true,
                                       VType{}, nullptr};
-                binding.type = declType;
+                binding.type = localType;
                 binding.materializedp = varp;
                 bindName(env, name.first, std::move(binding));
                 continue;
             }
             InlineBinding binding{first ? initp : initp->cloneTree(false), false, true, VType{},
                                   nullptr};
-            binding.type = resolved ? declType : typeOfDType(binding.exprp->dtypep());
+            binding.type = localType;
             bindName(env, name.first, std::move(binding));
             first = false;
         }
@@ -2473,7 +2496,7 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
 //! its bounds from the body: `return ret` of a constrained local
 void Lowering::noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep) {
     if (frame.returnedTypeMixed) return;
-    const VType type = typeOfLowered(value, valuep);
+    const VType type = typeOfValue(value, valuep);
     if (!type.isVector() || !type.dtp || type.width != valuep->width()) return;
     if (frame.hasReturnedType
         && (frame.returnedType.left != type.left || frame.returnedType.right != type.right
@@ -2485,11 +2508,26 @@ void Lowering::noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeEx
     frame.hasReturnedType = true;
 }
 
+//! Keep the type of the value a call returned
+void Lowering::noteCallType(const Expr& call, AstNodeExpr* resultp, VType type) {
+    m_exprTypes[&call] = LoweredType{resultp, type};
+    // The data type is shared by every value of this width, so only a type with element
+    // structure to keep is worth recording against it, and without the origin of its bounds
+    if (type.kind != VType::ARRAY) return;
+    const int origin = originOf(type.right);
+    if (origin >= 0) {
+        type.left -= static_cast<int>(FIRST_ORIGIN + origin * ORIGIN_SPAN);
+        type.right -= static_cast<int>(FIRST_ORIGIN + origin * ORIGIN_SPAN);
+    }
+    m_arrayDtypes[resultp->dtypep()] = type;
+}
+
 //! Give an inlined call's result the declared return type, or the caller's type when the
 //! widths agree, and record the element structure of an array result
-AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const SubprogramDecl& subp,
-                                           const VType& retType, const VType* contextp,
-                                           FileLine* flp) {
+AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Expr& call,
+                                           const SubprogramDecl& subp, const VType& retType,
+                                           const VType* contextp) {
+    FileLine* const flp = call.flp;
     if (retType.dtp && retType.width > 0) {
         // The return expression was lowered without the return type; normalize it so an
         // enum-backed std_ulogic adopts the one-bit logic type and vice versa
@@ -2511,11 +2549,7 @@ AstNodeExpr* Lowering::adoptCallResultType(AstNodeExpr* resultp, const Subprogra
     // A return type without bounds of its own takes the ones the body returned
     if ((!haveStruct || retType.width == 0) && frame.hasReturnedType && !frame.returnedTypeMixed
         && frame.returnedType.width == resultp->width()) {
-        // The data type is shared by every value of this width, so only a type with
-        // element structure to keep is worth recording against it
-        if (frame.returnedType.kind == VType::ARRAY) {
-            m_arrayDtypes[resultp->dtypep()] = frame.returnedType;
-        }
+        noteCallType(call, resultp, frame.returnedType);
         return resultp;
     }
     if (haveStruct) {
@@ -2735,7 +2769,7 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     const InlineCont noCont = [](InlineEnv&) -> AstNodeExpr* { return nullptr; };
     AstNodeExpr* resultp = evalFuncBlock(subp->body, 0, env, noCont, nullptr, 0);
     m_funcRetp = outerRetp;
-    if (resultp) resultp = adoptCallResultType(resultp, *subp, retType, contextp, call.flp);
+    if (resultp) resultp = adoptCallResultType(resultp, call, *subp, retType, contextp);
     return finish(resultp);
 }
 
@@ -2773,8 +2807,10 @@ bool Lowering::evalFuncVarAssign(const Stmt& stmt) {
         return false;
     }
     // The target constrains the value, e.g. an aggregate's width
-    AstNodeExpr* const valuep
-        = lowerExpr(*stmt.value, it->second.type.dtp ? &it->second.type : nullptr);
+    AstNodeExpr* valuep = it->second.materializedp ? nullptr : relativeIndex(*stmt.value);
+    if (!valuep) {
+        valuep = lowerExpr(*stmt.value, it->second.type.dtp ? &it->second.type : nullptr);
+    }
     if (!valuep) return false;
     if (it->second.materializedp) {
         // The evaluator lowers both sides of a run-time branch, so a
@@ -3651,7 +3687,7 @@ bool Lowering::funcForBounds(const Stmt& stmt, int64_t& left, int64_t& right, bo
             std::swap(left, right);
             up = !up;
         }
-    } else if (!staticIntFold(stmt.b, left) || !staticIntFold(stmt.c, right)) {
+    } else if (!staticIndexesFold(stmt.b, stmt.c, left, right)) {
         // A bound may be a local constant whose initializer folds only through a call
         unsupportedError(flp, "function loop range that is not static");
         return false;
@@ -4328,8 +4364,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
     }
     addPendingStmt(resultp);
     fnp->valuep = new AstVarRef{subp->flp, retVarp, VAccess::READ};
-    if (retType.kind == VType::ARRAY && retType.elemWidth > 0)
-        m_arrayDtypes[retType.dtp] = retType;
+    if (retType.isVector() && retType.elemWidth > 0) noteCallType(callExpr, fnp->valuep, retType);
     return resultp;
 }
 
@@ -4572,7 +4607,7 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
         AstNodeExpr* const valuep = lowerExpr(*stmt.value, contextp);
         if (!valuep) return nullptr;
         if (!m_retFrames[frameIndex].resultp) {
-            VType type = typeOfLowered(*stmt.value, valuep);
+            VType type = typeOfValue(*stmt.value, valuep);
             if (!type.dtp) type = typeOfDType(valuep->dtypep());
             m_retFrames[frameIndex].type = type;
             m_retFrames[frameIndex].resultp = newResultVar(flp, "result", type);

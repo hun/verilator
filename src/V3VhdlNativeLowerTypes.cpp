@@ -121,7 +121,7 @@ const VType* Lowering::indexRangeLevel(const Expr& expr, const VType& type) cons
     return levelp;
 }
 
-bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
+bool Lowering::evalIndex(const Expr& expr, int64_t& value) const {
     switch (expr.kind) {
     case Expr::INT_LIT: value = expr.intValue; return true;
     case Expr::PHYS_LIT: return physicalValue(*m_designp, expr, value);
@@ -134,14 +134,15 @@ bool Lowering::evalInt(const Expr& expr, int64_t& value) const {
         return false;
     case Expr::NAME: return evalIntName(expr, value);
     case Expr::ATTR: return evalIntAttribute(expr, value);
-    case Expr::PAREN: return evalInt(*expr.a, value);
+    case Expr::PAREN: return evalIndex(*expr.a, value);
     case Expr::UNARY: {
         int64_t operand = 0;
-        if (!evalInt(*expr.a, operand)) return false;
+        if (!evalIndex(*expr.a, operand)) return false;
         if (expr.text == "+") {
             value = operand;
             return true;
         }
+        if (originOf(operand) >= 0) return false;
         if (expr.text == "-") {
             value = -operand;
             return true;
@@ -163,7 +164,7 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     if (!m_pureCalls.empty()) {
         const std::map<std::string, ExprP>& args = m_pureCalls.back().args;
         const auto argIt = args.find(expr.text);
-        if (argIt != args.end()) return evalInt(*argIt->second, value);
+        if (argIt != args.end()) return evalIndex(*argIt->second, value);
     }
     const InlineEnv& bindings = activeEnv();
     const auto bindIt = bindings.find(expr.text);
@@ -218,7 +219,7 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     // A function without a formal may be named without parentheses
     const Expr* returnp = nullptr;
     if (pushPureCall(expr, VType::INT, returnp)) {
-        const bool folded = evalInt(*returnp, value);
+        const bool folded = evalIndex(*returnp, value);
         popPureCall();
         return folded;
     }
@@ -245,7 +246,7 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
             || expr.text == "low" || expr.text == "high")) {
         int64_t left = 0;
         int64_t right = 0;
-        if (!evalInt(*expr.a->b, left) || !evalInt(*expr.a->c, right)) return false;
+        if (!staticIndexes(expr.a->b, expr.a->c, left, right)) return false;
         const bool descending = expr.a->text == "downto";
         if (expr.text == "length") {
             value = descending ? std::max<int64_t>(left - right + 1, 0)
@@ -355,8 +356,20 @@ bool Lowering::evalIntBinary(const Expr& expr, int64_t& value) const {
     }
     int64_t lhs = 0;
     int64_t rhs = 0;
-    if (!evalInt(*expr.a, lhs) || !evalInt(*expr.b, rhs)) return false;
+    if (!evalIndex(*expr.a, lhs) || !evalIndex(*expr.b, rhs)) return false;
     const std::string& op = expr.text;
+    const int lhsOrigin = originOf(lhs);
+    const int rhsOrigin = originOf(rhs);
+    if (lhsOrigin >= 0 || rhsOrigin >= 0) {
+        // A sum with one origin, or the distance of two indexes that have the same one
+        const bool distance = op == "-" && lhsOrigin == rhsOrigin;
+        if (!distance && !(op == "+" && (lhsOrigin < 0 || rhsOrigin < 0))
+            && !(op == "-" && rhsOrigin < 0)) {
+            return false;
+        }
+        value = op == "+" ? lhs + rhs : lhs - rhs;
+        return distance || originOf(value) == std::max(lhsOrigin, rhsOrigin);
+    }
     if (op == "+") {
         value = lhs + rhs;
     } else if (op == "-") {
@@ -447,6 +460,80 @@ bool Lowering::staticIntFold(const ExprP& exprp, int64_t& value) {
     if (!constp) return false;
     value = constp->num().toSInt();
     constp->deleteTree();
+    return true;
+}
+
+bool Lowering::staticIndexesFold(const ExprP& leftp, const ExprP& rightp, int64_t& left,
+                                 int64_t& right) {
+    if (!leftp || !rightp) return false;
+    return (evalIndex(*leftp, left) || staticIntFold(leftp, left))
+           && (evalIndex(*rightp, right) || staticIntFold(rightp, right))
+           && originOf(left) == originOf(right);
+}
+
+AstNodeExpr* Lowering::makeIndex(FileLine* flp, int64_t value) const {
+    const int origin = originOf(value);
+    if (origin < 0) return makeIntConst(flp, value);
+    AstNodeExpr* const addp
+        = new AstAdd{flp, m_origins[origin]->cloneTree(false),
+                     makeIntConst(flp, value - FIRST_ORIGIN - origin * ORIGIN_SPAN)};
+    addp->dtypep(findBasic(flp, VBasicDTypeKwd::INT));
+    return addp;
+}
+
+AstConst* Lowering::relativeIndex(const Expr& expr) const {
+    int64_t value = 0;
+    if (m_origins.empty() || !evalIndex(expr, value) || originOf(value) < 0) return nullptr;
+    return makeIntConst(expr.flp, value);
+}
+
+//! Give the type of a formal the bounds of its actual, a slice whose bounds are only known at
+//! run time. False after an error.
+bool Lowering::takeOrigin(const Expr& actual, VType& type) {
+    // A conversion or qualification keeps the bounds of its operand (IEEE 1076-2008 9.3.6)
+    const Expr* slicep = &actual;
+    while (true) {
+        if ((slicep->kind == Expr::PAREN || slicep->kind == Expr::QUAL) && slicep->a) {
+            slicep = slicep->a.get();
+        } else if (slicep->kind == Expr::INDEX && slicep->args.size() == 1 && slicep->args[0]
+                   && slicep->a && slicep->a->kind == Expr::NAME && isConversion(slicep->a->text)
+                   && !m_subprograms.count(slicep->a->text)) {
+            slicep = slicep->args[0].get();
+        } else {
+            break;
+        }
+    }
+    if (slicep->kind != Expr::SLICE || !slicep->c || !type.isVector() || isFixedType(type)) {
+        return true;
+    }
+    const bool ascending = slicep->text != "downto";
+    const int span = type.length() - 1;
+    int64_t left = 0;
+    int64_t right = 0;
+    if (staticIndexesFold(substVars(*slicep->b), substVars(*slicep->c), left, right)) {
+        if (std::llabs(left - right) != span) return true;  // A null slice has a placeholder
+        type.ascending = ascending;
+        type.left = static_cast<int>(left);
+        type.right = static_cast<int>(right);
+        type.runtimeBounds = false;
+        return true;
+    }
+    if (span >= ORIGIN_SPAN / 4) return true;
+    AstNodeExpr* const originp = lowerIntExpr(ascending ? *slicep->b : *slicep->c);
+    if (!originp) return false;
+    std::size_t origin = 0;
+    while (origin < m_origins.size() && !m_origins[origin]->sameTree(originp)) ++origin;
+    const int64_t low = FIRST_ORIGIN + static_cast<int64_t>(origin) * ORIGIN_SPAN;
+    if (origin < m_origins.size() || low + ORIGIN_SPAN > std::numeric_limits<int>::max()) {
+        originp->deleteTree();
+        if (origin == m_origins.size()) return true;
+    } else {
+        m_origins.push_back(originp);
+    }
+    type.ascending = ascending;
+    type.left = static_cast<int>(ascending ? low : low + span);
+    type.right = static_cast<int>(ascending ? low + span : low);
+    type.runtimeBounds = false;
     return true;
 }
 
@@ -938,7 +1025,9 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         double rhs = 0.0;
         int64_t lhsInt = 0;
         int64_t rhsInt = 0;
-        if (evalInt(*expr.a, lhsInt) && evalInt(*expr.b, rhsInt)) {
+        if (evalIndex(*expr.a, lhsInt) && evalIndex(*expr.b, rhsInt)) {
+            // An index relative to an origin compares with one relative to the same
+            if (originOf(lhsInt) != originOf(rhsInt)) return false;
             lhs = static_cast<double>(lhsInt);
             rhs = static_cast<double>(rhsInt);
         } else if (!evalReal(*expr.a, lhs) || !evalReal(*expr.b, rhs)) {
@@ -1934,7 +2023,7 @@ bool Lowering::loopEnumType(const Stmt& loop, VType& out) const {
 bool Lowering::constraintBounds(const TypeSpec& spec, int64_t& left, int64_t& right,
                                 bool& ascending) {
     if (spec.right) {
-        if (!staticIntFold(spec.left, left) || !staticIntFold(spec.right, right)) return false;
+        if (!staticIndexesFold(spec.left, spec.right, left, right)) return false;
         ascending = spec.ascending;
         return true;
     }
@@ -2042,7 +2131,7 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         if (type.isVector()) {
             if (!arrayWidthFits(flp, type)) return false;
             type.width = type.elemWidth * type.length();
-            type.dtp = type.kind == VType::ARRAY
+            type.dtp = type.kind == VType::ARRAY || originOf(left) >= 0
                            ? findVectorWidth(flp, type.kwd, type.signing, type.width)
                            : findVector(flp, type.kwd, type.signing, type.left, type.right,
                                         type.ascending);
