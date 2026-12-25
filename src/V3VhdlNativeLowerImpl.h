@@ -1498,6 +1498,11 @@ class Lowering final {
         return type.typeName == "string"
                || (type.kind == VType::ARRAY && type.elemp && type.elemp->typeName == "character");
     }
+    //! Whether a context is an array of a declared enumeration type
+    static bool isEnumArray(const VType* typep) {
+        return typep && typep->kind == VType::ARRAY && typep->elemp
+               && typep->elemp->kind == VType::ENUM;
+    }
     //! The type of a string of a given length: 8-bit character codes indexed from 1 up
     VType stringType(FileLine* flp, int length) const {
         VType type;
@@ -1667,6 +1672,7 @@ class Lowering final {
     AstNodeExpr* makeNow(FileLine* flp);
     static bool checkLiteralElements(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerBitStringLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
+    AstNodeExpr* lowerEnumArrayLiteral(FileLine* flp, const Expr& expr, VType type);
     //! Report a name that nothing visible declares
     AstNodeExpr* unknownName(const Expr& expr) const;
     AstNodeExpr* lowerName(FileLine* flp, const Expr& expr, const VType* contextp);
@@ -1999,8 +2005,9 @@ class Lowering final {
     };
     //! The constants of a choice list. Ranges wider than can be expanded go to `wideOut`
     //! when it is given, and are refused otherwise.
-    bool lowerChoiceConsts(const std::vector<ExprP>& choices, AstNodeDType* dtp,
-                           std::vector<AstConst*>& cops, WideRanges* wideOut = nullptr);
+    bool lowerChoiceConsts(const std::vector<ExprP>& choices, const Expr& selector,
+                           AstNodeDType* dtp, std::vector<AstConst*>& cops,
+                           WideRanges* wideOut = nullptr);
     VType selectorType(const Expr& selector, AstNodeDType* dtp);
     //! Whether a choice list holds a range wider than can be expanded
     bool choiceListWide(const std::vector<ExprP>& choices);

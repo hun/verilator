@@ -317,7 +317,8 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
         if (!constType.dtp && constType.kind == VType::ARRAY && init.kind != Expr::AGG_POSITIONAL
             && init.kind != Expr::AGG_NAMED && !type.hasRange && type.constraintMark.empty()
             && type.indexConstraints.empty() && constType.elemWidth > 0) {
-            valuep = lowerExpr(init, nullptr);
+            VType base;
+            valuep = lowerExpr(init, baseContext(init, type, base));
             if (!valuep) return false;
             if (AstConst* const foldedp = foldStatic(valuep)) {
                 if (foldedp != valuep) valuep->deleteTree();

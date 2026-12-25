@@ -267,11 +267,15 @@ void Lowering::constrainAggregateType(const Expr& agg, VType& type) const {
     type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
 }
 
-bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, AstNodeDType* dtp,
-                                 std::vector<AstConst*>& cops, WideRanges* wideOut) {
+bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const Expr& selector,
+                                 AstNodeDType* dtp, std::vector<AstConst*>& cops,
+                                 WideRanges* wideOut) {
     VType choiceType;
     const bool choiceEnum = enumTypeOfDType(dtp, choiceType);
-    if (!choiceEnum) choiceType = typeOfDType(dtp);
+    if (!choiceEnum) {
+        choiceType = selectorType(selector, dtp);
+        if (!isEnumArray(&choiceType)) choiceType = typeOfDType(dtp);
+    }
     // A source spelling for the choices of one item, so a value shared by two different
     // literals can be told apart from a choice written twice
     const auto choiceText = [](const Expr& expr) -> std::string {
@@ -849,7 +853,7 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
         values[i] = nullptr;
         std::vector<AstConst*> cops;
         WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selDtp, cops, &wide)) {
+        if (!lowerChoiceConsts(conc.choices[i].first, *conc.selector, ctx.selDtp, cops, &wide)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             valuep->deleteTree();
             ctx.deleteValues(0);
@@ -919,7 +923,7 @@ AstNodeStmt* Lowering::lowerSelectedLatch(SelectedLowering& ctx) {
         }
         std::vector<AstConst*> cops;
         WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selDtp, cops, &wide)) {
+        if (!lowerChoiceConsts(conc.choices[i].first, *conc.selector, ctx.selDtp, cops, &wide)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             branchp->deleteTree();
             if (restp) restp->deleteTree();
@@ -976,7 +980,7 @@ AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
         values[i] = nullptr;
         AstNodeStmt* const assignp = new AstAssignW{flp, ctx.lhsp->cloneTree(false), valuep};
         std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selDtp, cops)) {
+        if (!lowerChoiceConsts(conc.choices[i].first, *conc.selector, ctx.selDtp, cops)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             assignp->deleteTree();
             ctx.deleteValues(i + 1);
@@ -1508,7 +1512,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
             }
         }
         std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(item.first, selDtp, cops)) {
+        if (!lowerChoiceConsts(item.first, *stmt.selector, selDtp, cops)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             if (bodyp) bodyp->deleteTree();
             if (itemsp) itemsp->deleteTree();

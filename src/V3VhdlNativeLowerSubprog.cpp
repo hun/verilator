@@ -1605,16 +1605,17 @@ bool Lowering::choosesByResult(const Expr& expr) const {
 }
 
 //! The base type of a mark as the context of an expression that needs one to pick a
-//! declaration, or to take a literal of logic characters as a string; null for any other.
+//! declaration, or to take a literal of logic characters as others; null for any other.
 //! The type may leave the bounds open.
 const VType* Lowering::baseContext(const Expr& expr, const TypeSpec& mark, VType& base,
                                    const ScopeSave* scopep) const {
     const Expr* exprp = &expr;
     while (exprp->kind == Expr::PAREN && exprp->a) exprp = exprp->a.get();
     // The null string has no characters to take
-    const bool literal = exprp->kind == Expr::BITS_LIT && !exprp->spelling.empty();
+    const bool literal = (exprp->kind == Expr::BITS_LIT || exprp->kind == Expr::STRING_LIT)
+                         && !exprp->spelling.empty();
     if (!(literal || choosesByResult(expr)) || !formalType(mark, base, scopep)) return nullptr;
-    return !literal || isCharacterArray(base) ? &base : nullptr;
+    return !literal || isCharacterArray(base) || isEnumArray(&base) ? &base : nullptr;
 }
 
 //! The user-defined operators an infix or prefix expression may call: their formals take the
@@ -1814,7 +1815,7 @@ bool Lowering::evalFormalDecls(const SubprogramDecl& sub, const std::set<std::st
             binding.type = typed ? formalType
                            : formal.type.mark == "string"
                                ? stringType(formal.flp, initp->width() / 8)
-                               : typeOfDType(initp->dtypep());
+                               : typeOfLowered(*formal.init, initp);
             bindName(defaults, name.first, std::move(binding));
         }
     }
@@ -3308,7 +3309,8 @@ bool Lowering::evalMergedCase(const Stmt& stmt, InlineEnv& env, int depth) {
     for (const auto& item : stmt.caseItems) {
         std::vector<AstConst*> cops;
         WideRanges wide;
-        const bool lowered = lowerChoiceConsts(item.first, selectorp->dtypep(), cops, &wide);
+        const bool lowered
+            = lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), cops, &wide);
         const bool othersArm = cops.empty() && wide.empty();
         if (!lowered) {
             ok = false;
@@ -3517,7 +3519,7 @@ AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
     for (const auto& item : stmt.caseItems) {
         std::vector<AstConst*> cops;
         WideRanges wide;
-        if (!lowerChoiceConsts(item.first, selectorp->dtypep(), cops, &wide)) {
+        if (!lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), cops, &wide)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             if (selConstp) selConstp->deleteTree();
             cleanup();
@@ -3796,7 +3798,7 @@ bool Lowering::execFuncCaseArm(const Stmt& stmt, const std::vector<StmtP>*& armp
         if (!ok) break;
         std::vector<AstConst*> cops;
         WideRanges wide;
-        ok = lowerChoiceConsts(item.first, selectorp->dtypep(), cops, &wide);
+        ok = lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), cops, &wide);
         bool matches = (cops.empty() && wide.empty()) || (ok && wideContains(wide, selConstp));
         for (AstConst* const cop : cops) {
             if (cop->num().isCaseEq(selConstp->num())) matches = true;
@@ -4470,7 +4472,8 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
     bool failed = false;
     for (const auto& item : stmt.caseItems) {
         Alternative alt;
-        if (!lowerChoiceConsts(item.first, selectorp->dtypep(), alt.cops, &alt.wide)) {
+        if (!lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), alt.cops,
+                               &alt.wide)) {
             for (AstConst* const cop : alt.cops) cop->deleteTree();
             failed = true;
             break;

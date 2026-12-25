@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: VHDL bit-string literal compared with an enumeration array
+# DESCRIPTION: Verilator: VHDL string literal compared with an array that cannot hold it
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3

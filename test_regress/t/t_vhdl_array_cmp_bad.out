@@ -1,3 +1,4 @@
-%Error: t/t_vhdl_array_cmp_bad.vhdl:22:19: VHDL: comparison of unrelated array types.
+%Error: t/t_vhdl_array_cmp_bad.vhdl:23:21: VHDL: character '0' is not a value of type st (IEEE 1076-2008 9.3.2).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_array_cmp_bad.vhdl:24:19: VHDL: comparison of unrelated array types.
 %Error: Exiting due to

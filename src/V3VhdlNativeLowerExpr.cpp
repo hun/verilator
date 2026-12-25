@@ -110,6 +110,36 @@ bool Lowering::checkLiteralElements(FileLine* flp, const Expr& expr, const VType
     return false;
 }
 
+//! A string literal of an array type whose element is an enumeration type with character
+//! literals: the position of each
+AstNodeExpr* Lowering::lowerEnumArrayLiteral(FileLine* flp, const Expr& expr, VType type) {
+    const int length = static_cast<int>(expr.spelling.size());
+    V3Number num{flp, length * type.elemWidth, 0u};
+    for (int i = 0; i < length; ++i) {
+        const char ch = expr.spelling[i];
+        const int position = type.elemp->indexOf(std::string{"'"} + ch + "'");
+        if (position < 0) {
+            flp->v3error(std::string{"VHDL: character '"} + ch + "' is not a value of type "
+                         + type.elemp->typeName + " (IEEE 1076-2008 9.3.2).");
+            return nullptr;
+        }
+        for (int bit = 0; bit < type.elemWidth; ++bit) {
+            if ((position >> bit) & 1) num.setBit((length - 1 - i) * type.elemWidth + bit, '1');
+        }
+    }
+    if (type.width != num.width()) {
+        type.width = num.width();
+        type.left = 0;
+        type.right = length - 1;
+        type.ascending = true;
+        type.dtp = findVectorWidth(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, type.width);
+    }
+    AstConst* const constp = new AstConst{flp, num};
+    constp->dtypep(type.dtp);
+    m_exprTypes[&expr] = LoweredType{constp, type};
+    return constp;
+}
+
 AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
                                              const VType* contextp) {
     // A string literal whose characters are all logic characters is a bit vector in a
@@ -817,7 +847,11 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
     case Expr::TRUE_LIT: return bitConst(flp, '1');
     case Expr::FALSE_LIT: return bitConst(flp, '0');
     case Expr::CHAR_LIT: return lowerCharLiteral(flp, expr, contextp);
-    case Expr::BITS_LIT: return lowerBitStringLiteral(flp, expr, contextp);
+    case Expr::BITS_LIT:
+        if (!expr.spelling.empty() && isEnumArray(contextp)) {
+            return lowerEnumArrayLiteral(flp, expr, *contextp);
+        }
+        return lowerBitStringLiteral(flp, expr, contextp);
     case Expr::NAME: return lowerName(flp, expr, contextp);
     case Expr::AGG_POSITIONAL:
     case Expr::AGG_NAMED: {
@@ -845,6 +879,7 @@ AstNodeExpr* Lowering::lowerExpr(const Expr& expr, const VType* contextp) {
             unsupportedError(flp, "empty string literal");
             return nullptr;
         }
+        if (isEnumArray(contextp)) return lowerEnumArrayLiteral(flp, expr, *contextp);
         if (!checkLiteralElements(flp, expr, contextp)) return nullptr;
         return makeStringConst(flp, expr.spelling);
     }
@@ -1110,22 +1145,26 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
         if (actualType(other, type)) return scalar(type) ? &type : nullptr;
         return contextp && scalar(*contextp) ? contextp : nullptr;
     };
-    // A character literal joined to a string is one element of it
+    // A character literal joined to a string or an array of enumeration values is an element
     const auto characterContext = [&](const Expr& operand, AstNodeExpr* loweredp) {
         VType type;
-        return op == "&" && actualType(operand, type) && isCharacterArray(type)
-                   ? stringType(expr.flp, 1)
-                   : typeOfLowered(operand, loweredp);
+        if (op == "&" && actualType(operand, type)) {
+            if (isCharacterArray(type)) return stringType(expr.flp, 1);
+            if (isEnumArray(&type)) return *type.elemp;
+        }
+        return typeOfLowered(operand, loweredp);
     };
     const bool aChar = expr.a && expr.a->kind == Expr::CHAR_LIT;
     const bool bChar = expr.b && expr.b->kind == Expr::CHAR_LIT;
     const bool aEnumLit = expr.a && expr.a->kind == Expr::NAME && m_enumConsts.count(expr.a->text);
     const bool bEnumLit = expr.b && expr.b->kind == Expr::NAME && m_enumConsts.count(expr.b->text);
-    if (op == "&" && contextp && contextp->typeName == "string") {
+    const bool enumConcat = op == "&" && isEnumArray(contextp);
+    if (enumConcat || (op == "&" && contextp && contextp->typeName == "string")) {
         // Literals in a string concatenation are characters, whatever they spell
-        const VType oneChar = stringType(expr.flp, 1);
+        const VType oneChar = enumConcat ? *contextp->elemp : stringType(expr.flp, 1);
         // An aggregate operand has its own bounds, not the whole result's
-        const VType anyLength = stringType(expr.flp, 0);
+        VType anyLength = enumConcat ? *contextp : stringType(expr.flp, 0);
+        anyLength.width = 0;
         const auto operandType = [&](const Expr& operand, bool isChar) {
             if (isChar) return &oneChar;
             const bool aggregate
@@ -1188,7 +1227,10 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
         // A concatenation takes no type from its operands, except that a string beside a
         // literal of logic characters makes that literal characters too
         const auto knownOperand = [&](const Expr& operand, VType& type) {
-            if (op == "&") return actualType(operand, type) && type.typeName == "string";
+            if (op == "&") {
+                return actualType(operand, type)
+                       && (type.typeName == "string" || isEnumArray(&type));
+            }
             return sameType && actualType(operand, type);
         };
         const bool aKnown = knownOperand(*expr.a, aType);
@@ -1213,7 +1255,7 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
             // even when the known operand is a constrained subtype of it (IEEE 1076-2008 9.3.3.3)
             const VType& declared = lowerLeftFirst ? aType : bType;
             const bool stringOperand = isCharacterArray(declared);
-            VType ctxType = op == "&"       ? declared
+            VType ctxType = op == "&" || isEnumArray(&declared) ? declared
                             : stringOperand ? stringType(expr.flp, known.width / 8)
                                             : known;
             if ((known.unconstrainedBase || stringOperand) && aggregateOperand
