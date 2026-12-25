@@ -9,7 +9,7 @@ RFC: native VHDL frontend for Verilator
 
 Status: draft for maintainer discussion. This is a design proposal, not a
 pull request. Please decide the scope questions in section 11 before review
-effort is spent on the working branch of about 490 commits.
+effort is spent on the working branch of about 670 commits.
 
 AI assistance: nearly all of the frontend, its tests and its documentation
 were written with heavy assistance from an AI coding agent, under the
@@ -22,10 +22,10 @@ licensing question (see "Licensing of the corpus").
 
 In short: the frontend parses the VHDL-2008 that lowers to Verilator's
 existing two-state model and lowers it straight into the existing pre-width
-V3 AST, adding no AST node, pass or runtime primitive. The core diff is
-about 180 added lines in nine files; everything else is new files under
-``src/V3Vhdl*`` plus tests and documentation. The decision most needed is
-section 5's: whether a committed pre-width AST is acceptable.
+V3 AST, adding no AST node, pass or runtime primitive. The diff to existing
+files under ``src/`` is about 200 added lines in eleven files; the rest is new
+files under ``src/V3Vhdl*`` plus tests and documentation. The decision most
+needed is section 5's: whether a committed pre-width AST is acceptable.
 
 1. Motivation
 =============
@@ -96,7 +96,7 @@ following that the translated flow does not:
 
 Where the translated flow is better, and will remain so: GHDL implements
 the full language, including 9-state ``std_logic`` resolution, user
-resolution functions, and access, protected and file types, whereas this
+resolution functions, and access and protected types, whereas this
 frontend is a bounded two-state subset (sections 3, 4 and 8). A design
 outside the subset should keep using the Yosys path. The case for the
 native frontend is therefore diagnostics, structure, tooling integration
@@ -152,8 +152,8 @@ is in VHDL. Files ending in ``.vhd`` or ``.vhdl`` select the VHDL frontend;
 
 - Full VHDL simulation semantics, including 9-state resolution and
   ``std_logic`` strength tracking.
-- Access, protected, file and ``textio`` runtime types; user-defined
-  resolution functions.
+- Access and protected types; user-defined resolution functions; the parts of
+  ``textio`` beyond what ``docs/vhdl/limitations.rst`` lists.
 - VHDL-2019 as a baseline and floating-point packages.
 - Any construct that needs a new V3 AST node, pass or runtime primitive
   that only VHDL would use.
@@ -177,9 +177,9 @@ silently ignored.
        ``'W'``, ``'X'``, ``'-'`` are X in constants and 0/1 at run time.
        ``'Z'`` is kept for a tristate driver and resolves to 0 elsewhere.
    - - Drivers
-     - One driver per non-tristate signal. Conflicting enabled tristate
-       drivers resolve to 1 where VHDL gives ``'X'``. No user resolution
-       functions.
+     - An unresolved signal has one driver. Conflicting enabled drivers of a
+       resolved signal resolve to 1 where VHDL gives ``'X'``. No user
+       resolution functions.
    - - Inout
      - With ``--pins-inout-enables``, a top-level ``inout`` is an input
        plus ``name__en``/``name__out``; use this when an external driver
@@ -195,27 +195,28 @@ silently ignored.
        dynamic index a variable part-select. There is no per-element V3
        variable or type, so cost grows with packed width.
    - - Assert/report
-     - Accepted. Static assertions may fold at elaboration; a literal
-       report message prints, ``severity failure`` stops the run with a
-       non-zero exit status like ``$fatal``, and a non-literal message
-       prints the fixed text ``report`` (``Assertion failed`` for an
-       assertion).
+     - Accepted. Static assertions may fold at elaboration. The message
+       prints, whether literal or built at run time with ``&``, ``'image``
+       and strings; ``to_string`` of a run-time enumeration value is refused.
+       ``severity failure`` stops the run with a non-zero exit status like
+       ``$fatal``; an ``error`` does not stop it.
    - - Timing
-     - A process with waits (several, or inside an ``if``, ``case`` or
-       ``for``) and a nonzero ``after`` on a concurrent assignment lower to
-       timed blocks under ``--binary``, at the absolute VHDL time whatever
+     - A process with waits (several, or inside an ``if``, ``case``, ``for``,
+       ``while``, bare ``loop`` or called procedure) and a nonzero ``after``
+       on a concurrent assignment, conditional ones included, lower to timed
+       blocks under ``--binary``, at the absolute VHDL time whatever
        ``--timescale`` says. ``wait for`` is a delay, ``wait on`` and
-       ``wait until`` an event control. A zero ``after`` is a delta. A
-       nonzero ``after`` inside a process, ``transport``, ``inertial``,
-       ``reject`` and a ``wait`` inside a ``while`` or bare ``loop`` are
-       refused.
+       ``wait until`` an event control; ``wait for 0 ns`` and a zero
+       ``after`` are a delta. ``now`` reads the current time. A nonzero
+       ``after`` inside a process, ``transport``, ``inertial``, ``reject``
+       and a ``wait`` with a timeout are refused.
 
-An object with no initializer starts at 0, where VHDL would give ``'U'`` or
-``T'left``. This is a deliberate divergence for C++/SV users. Reset
-randomization (``+verilator+rand+reset+N``) works as for SystemVerilog on
-vectors and ``std_logic``; ``integer`` objects always start at 0, as an SV
-``int`` does. The full divergence table is in
-``docs/vhdl/limitations.rst``.
+An integer, enumeration or real object with no initializer starts at ``T'left``,
+as in VHDL; one that a concurrent assignment or an instance drives may still
+read 0 at time zero. ``std_logic`` and its vectors start at 0, where VHDL gives ``'U'``.
+Reset randomization (``+verilator+rand+reset+N``) works as for SystemVerilog on
+vectors and ``std_logic``; ``integer`` objects are not randomized. The full
+divergence table is in ``docs/vhdl/limitations.rst``.
 
 5. Architecture
 ===============
@@ -234,7 +235,7 @@ vectors and ``std_logic``; ``integer`` objects always start at 0, as an SV
    Elaboration: packages, generics, instances
              |
              v
-   Lowering (7 domain translation units)
+   Lowering (9 domain translation units)
              |
              v
    Committed pre-width V3 AST modules
@@ -261,18 +262,21 @@ entity's emitted tree.
 6. Integration
 ==============
 
-- Core surface (about 180 lines added and 46 removed or rewritten in nine
-  files, three of them build lists): one language enum and option plumbing
-  in ``V3Options``, one ``V3Global`` bool and per-file dispatch in
-  ``readFiles``, a 50-line change in ``V3LinkCells``, a two-line guard in
-  ``V3Coalesce`` so an ``inout`` is not coalesced away, build-list entries,
-  and the contract-check unit. No changes to pass order.
+- Core surface (203 lines added and 50 removed or rewritten in eleven
+  existing files of ``src/``, two of them build lists): the language enum and
+  option plumbing in ``V3Options``, one ``V3Global`` bool and per-file
+  dispatch in ``readFiles``, case-insensitive top selection and no
+  SystemVerilog autoload in ``V3LinkCells``, and small changes in
+  ``V3Width`` (a delay computed at run time), ``V3Number`` (reading a
+  two-state word of a constant with ``X`` bits), ``V3LinkLevel`` (a top port
+  named like its module) and ``V3Coalesce`` (an ``inout`` is not coalesced
+  away). No changes to pass order.
 - Mixed language: an SV top may instantiate a VHDL entity in one
   invocation; a VHDL hierarchy can be built as a ``--lib-create`` library
   and instantiated from SV. A VHDL design cannot instantiate an SV module
   directly. Only design-unit instantiation crosses the boundary: no shared
   types, package imports or cross-language hierarchical references.
-- Source layout: lexer, parser/AST, package elaboration, and seven lowering
+- Source layout: lexer, parser/AST, package elaboration, and nine lowering
   units (``types``, ``expr``, ``stmt``, ``subprog``, ``process``,
   ``package``, ``elab``, ``fixed``, ``textio``) with private headers. The
   largest unit is ~5.2k lines; the ``Lowering`` class declaration is ~2k
@@ -394,8 +398,8 @@ maintenance plan; until then the numbers are reported for information.
 - Dynamic-index driver counts and ``std_logic_vector`` ``MULTIDRIVEN``
   diagnostics are imprecise.
 - Resolution indications, a ``wait`` with a timeout, several waveform
-  elements in one assignment, generic subprograms and packages, allocators
-  and ``'value`` of a run-time value are parsed and then refused with an
+  elements in a sequential assignment, generic subprograms and generic
+  package parameters, allocators and ``'value`` of a run-time value are parsed and then refused with an
   ``Unsupported:`` diagnostic. ``docs/vhdl/limitations.rst`` has the full
   list.
 - PSL directives are skipped. Library namespace handling is simplified.
@@ -420,8 +424,8 @@ maintenance plan; until then the numbers are reported for information.
   constructs and keeps ``docs/vhdl/limitations.rst`` current.
 - Every deliberate refusal goes through one helper with a source location
   and gets a diagnostic golden; a new accepted construct gets a
-  value-checked C++ harness. Regressions are caught by the VHDL suite plus
-  the two distribution tests.
+  self-checking test. Regressions are caught by the VHDL suite plus the
+  distribution tests.
 - The frontend is always built; no optional CMake/Makefile configuration.
 - Reviewers needed: one for the parser/elaboration boundary, one for the
   lowering units and the pre-width AST contract.

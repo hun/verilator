@@ -6,10 +6,17 @@
 VHDL frontend architecture
 ==========================
 
-The VHDL frontend translates VHDL directly into the
-V3 AST that the rest of Verilator consumes. Everything below is inside the
-frontend; the middle end and the runtime library are unchanged by it, and no V3
-AST node, pass or runtime primitive exists only for VHDL.
+The VHDL frontend translates VHDL directly into the V3 AST that the rest of
+Verilator consumes. No V3 AST node, pass or runtime primitive exists only for
+VHDL, and the runtime library is unchanged.
+
+Outside the frontend, file dispatch and ``V3LinkCells`` know about VHDL, and
+four other files have small changes: ``V3Width`` scales a delay computed at run
+time to the time unit, ``V3Number`` lets a two-state word be read from a
+constant that has ``X`` bits in another word, ``V3LinkLevel`` renames a top
+port that has its module's name, which a C++ class cannot have as a member, and
+``V3Coalesce`` leaves an ``inout`` variable alone, as it is also driven from
+outside.
 
 The driver is ``V3VhdlParseImp::finish()``, which calls
 ``V3VhdlNative::emit(rootp, files)``. From there to the netlist:
@@ -17,7 +24,7 @@ The driver is ``V3VhdlParseImp::finish()``, which calls
 .. code-block:: text
 
    files --> parse --> DesignLibrary --> lowerPackages --> createModules
-         --> per-entity lower --> V3 AST --> (unchanged V3 passes)
+         --> per-entity lower --> V3 AST --> V3 passes
 
 ---------------
 Source layout
@@ -32,7 +39,7 @@ File                                                    Role
 ``src/V3VhdlNativeLexer.cpp``                           Lexer: tokens, including VHDL literals
 ``src/V3VhdlNativeParse.cpp``                           Parser: design units to ``DesignLibrary``
 ``src/V3VhdlNativeLower.h``, ``.cpp``                   Public lowering entry point
-``src/V3VhdlNativeLower*.cpp``                          Seven per-construct lowering units
+``src/V3VhdlNativeLower*.cpp``                          Nine per-construct lowering units
 ``src/V3VhdlNativeLowerImpl.h``                         Shared declarations of the ``Lowering`` pass
 ``src/V3VhdlNativeTypes.h``                             Value types shared by the lowering units
 ``src/V3VhdlLink.h``, ``.cpp``                          Checks the emitted AST shape (debug builds)
@@ -60,6 +67,7 @@ Design units, in source order, all in one ``DesignLibrary``:
 - ``PackageInstance`` -- ``package name is new base generic map (...)``.
 - ``ConfigurationUnit`` with its ``ConfigBinding`` list -- what a configuration
   binds, checked against the architecture rather than lowered.
+- ``ContextUnit`` -- the clauses of a context declaration.
 
 Statements are ``Stmt``, concurrent statements are ``Concurrent``, and both
 carry an ``Expr`` tree. An expression is a tagged node: literals, names,
@@ -80,11 +88,11 @@ appends its design units to the library. Context clauses (``library``, ``use``)
 are collected per design unit, so each unit carries the packages it can see.
 
 ``parseDesignFile`` dispatches on the design-unit keyword: ``entity``,
-``architecture``, ``package``, ``configuration``, plus the PSL directives that
-are skipped. Every construct the frontend does not model is refused by the
-lexer, parser, or lowering pass with a diagnostic naming the construct; most
-refusal sites are in lowering, so most unsupported features surface during
-elaboration.
+``architecture``, ``package``, ``configuration``, ``context``, plus the PSL
+directives that are skipped. Every construct the frontend does not model is
+refused by the lexer, parser, or lowering pass with a diagnostic naming the
+construct; most refusal sites are in lowering, so most unsupported features
+surface during elaboration.
 
 The parser also carries the checks that need the source form rather than a
 lowered value:
@@ -197,37 +205,41 @@ candidate is excluded only when more than one is visible, so a single candidate
 is never validated by the filter.
 
 **Statements.** ``lowerStmt`` dispatches to the lowering for each form. A
-process with a sensitivity list becomes a V3 always block that runs on a change of
-each listed signal, plus an ``AstInitialStatic`` copy of the body for its run at time
-zero; a process that suspends on a wait is split at the wait, with the statements before it emitted
-as a time-zero prefix and the rest as the repeated body. A bare ``wait;``
-reached at run time sets a flag that gates every later activation, so the
-process suspends for good; a wait of any other form inside a lowered body is
-refused, since a sensitized process cannot contain one. A ``for`` loop whose
-range folds is unrolled with the index as a compile-time constant; a range that
-does not fold becomes a runtime loop over a fresh integer variable that the body
+process with a sensitivity list becomes a V3 always block that runs on a change
+of each listed signal, plus an ``AstInitialStatic`` copy of the body for its
+run at time zero; a process that suspends on a wait is split at the wait, with
+the statements before it emitted as a time-zero prefix and the rest as the
+repeated body. A process with several waits, or a wait inside a compound
+statement or a called procedure, is instead one timed block that repeats the
+whole body. A bare ``wait;`` reached at run time sets a flag that gates every
+later activation, so the process suspends for good. A ``for`` loop whose range
+folds is unrolled with the index as a compile-time constant; a range that does
+not fold becomes a runtime loop over a fresh integer variable that the body
 reads and writes through the scope, with the bound captured into a temporary at
 entry so the trip count cannot change. A ``wait for`` becomes an ``AstDelay``
 scaled to the module's time unit, defaulting to one picosecond when the design
-has no timescale. A ``wait for`` of zero is instead a toggle of a one-bit helper
-variable of the process with an ``AstAssignDly``, and an ``AstEventControl`` on
-its change, so the process resumes once the pending signal updates are applied; a
-delay only known at run time selects between the two with an ``AstIf``. A zero
-``after`` in a process body is a delta, and a longer one there is refused.
+has no timescale. A ``wait for`` of zero is instead a toggle of a one-bit
+helper variable of the process with an ``AstAssignDly``, and an
+``AstEventControl`` on its change, so the process resumes once the pending
+signal updates are applied; a delay only known at run time selects between the
+two with an ``AstIf``. A zero ``after`` in a process body is a delta, and a
+longer one there is refused.
 
-**Choice lists.** Every case and selected-assignment choice list is validated as
-it lowers: a value covered twice (an overlapping range is one), a second
+**Choice lists.** Every case and selected-assignment choice list is validated
+as it lowers: a value covered twice (an overlapping range is one), a second
 ``others`` arm, and a list without ``others`` that does not cover every value
 the selector can take are reported (IEEE 1076-2008 10.9, 10.5.4). Coverage is
-computed from the lowered constants: an enumeration's literals, both values of a
-scalar, or every combination of a vector up to 16 bits.
+computed from the lowered constants: an enumeration's literals, both values of
+a scalar, or every two-state combination of a vector up to 16 bits. A
+``std_logic`` selector therefore needs no ``others`` here, although VHDL
+requires one.
 
 **Concurrent statements.** ``emitConcurrent`` lowers each statement into the
 module. An instantiation either drives the entity's base module or, when it
 binds generics or fixes unconstrained ports, a specialization cloned per
-binding. A concurrent assignment is a continuous assignment, unless it carries
-an ``after`` clause, in which case it is a timed always that waits and then
-drives. A conditional assignment with delays is a process that keeps the pending
+binding. A concurrent assignment is a continuous assignment, delayed if it has
+an ``after`` clause; a list of waveform elements becomes a timed block that
+waits and drives each in turn. A conditional assignment with delays is a process that keeps the pending
 transaction of the inertial model and forks its drive. A conversion on the formal side of a port map drives a temporary
 that a concurrent assignment converts onto the actual. A whole-port association compares the actual's type with the formal's
 before connecting it, and an unassociated or ``open`` input takes the port's
@@ -277,16 +289,16 @@ arrays built from it are resolved and exempt.
 **Reports and termination.** ``report`` and ``assert`` lower to a display;
 ``std.env.finish`` and ``std.env.stop`` both lower to ``$finish``, by either
 the full or the bare name, and a status argument is ignored: there is no
-interactive mode to stop into (IEEE 1076-2008 16.5). A literal message is kept whole as a
-string, whatever its characters are -- the parser does not retype it as a bit
-string. A non-literal message is not modelled, but the statement still runs: its
-text falls back to ``report`` (or to ``Assertion violation.`` for an assertion).
-The severity selects the display type: ``DT_INFO`` for a note, ``DT_WARNING``
-and ``DT_ERROR`` for a warning and an error, which ``V3Assert`` turns into the
-usual time, file and line prefix, and ``DT_FATAL`` for a failure. Only a failure
-ends the run: it lowers like ``$fatal``, a ``DT_FATAL`` display and a fatal
-``AstStop`` at the statement. A process whose only stopper is such a failure
-runs once, at time zero.
+interactive mode to stop into (IEEE 1076-2008 16.5). A literal message is kept
+whole as a string, whatever its characters are -- the parser does not retype it
+as a bit string. Any other message is printed part by part: a part fixed at
+elaboration is folded into the format, and a run-time one is a display
+argument. The severity selects the display type: ``DT_INFO`` for a note,
+``DT_WARNING`` and ``DT_ERROR`` for a warning and an error, which ``V3Assert``
+turns into the usual time, file and line prefix, and ``DT_FATAL`` for a
+failure. Only a failure ends the run: it lowers like ``$fatal``, a ``DT_FATAL``
+display and a fatal ``AstStop`` at the statement. A process whose only stopper
+is such a failure runs once, at time zero.
 
 --------------------------
 The pre-width AST contract
@@ -323,6 +335,7 @@ Testing
 ---------------
 
 Every construct the frontend supports is pinned by a test in ``test_regress/t``
-that fails without it. The suite checks generated C++ values directly; no
-external simulator is invoked. The supported subset and its known divergences
+that fails without it. The tests check themselves, in VHDL or in a C++ harness,
+and invoke no external simulator; ``nodist/vhdl_cross_check.py`` compares them
+with GHDL and NVC. The supported subset and its known divergences
 are documented in :doc:`limitations`.

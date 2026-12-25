@@ -18,12 +18,11 @@ Supported subset
 
 The subset covers entities and architectures, packages (including generic
 package instantiations, deferred constants and signals declared in a package
-specification), components and direct entity
-instantiation, constant and type generics, logic and numeric types, records,
-one-dimensional arrays and arrays of arrays, processes and concurrent
-assignments, generate statements (``for``, ``if`` and ``case``), static loops, pure functions and procedures,
-``std_logic_1164``, ``numeric_std``, the ``sfixed`` and ``ufixed`` types of
-``fixed_pkg`` and the standard attributes.
+specification), components and direct entity instantiation, constant and type
+generics, logic and numeric types, records, arrays, processes and concurrent
+assignments, generate statements (``for``, ``if`` and ``case``), static loops,
+functions and procedures, ``std_logic_1164``, ``numeric_std``, the ``sfixed``
+and ``ufixed`` types of ``fixed_pkg`` and the standard attributes.
 
 ``fixed_pkg`` supports ``sfixed`` and ``ufixed`` with descending ranges: ``+``, ``-``
 and ``*`` with the package's result bounds, the comparisons, unary ``-`` and ``abs``,
@@ -53,10 +52,11 @@ supported; ``**`` of two reals folds only in a constant. The functions compute w
 approximations within 1e-7 on the values tested. For a magnitude of ``2**31 - 1`` or more,
 ``ceil``, ``floor`` and ``round`` differ from the body, which returns its argument there.
 
-A function call is evaluated during elaboration. A loop in its body whose conditions all fold
-to constants runs up to 1048576 iterations under one call, so a constant function can fill a
-sine table of 16384 entries; a constant wider than 1048576 bits is refused. A loop whose
-condition depends on a signal is unrolled, up to 4096 iterations.
+A function call is expanded during elaboration, and folded where its arguments
+are constant. A loop in its body whose conditions all fold to constants runs up
+to 1048576 iterations under one call, so a constant function can fill a sine
+table of 16384 entries; a constant wider than 1048576 bits is refused. A loop
+whose condition depends on a signal is unrolled, up to 4096 iterations.
 
 An enumeration subtype may carry a range, ``subtype mid is st range s1 to s3;``. Its
 ``'left``, ``'right``, ``'low``, ``'high``, ``'val``, ``'succ`` and ``'pred`` follow that range,
@@ -104,8 +104,9 @@ is refused, and so is an ``unaffected`` in a clocked conditional assignment.
 
 Library clauses, ``work`` as the default library, case-insensitive name lookup,
 source locations in diagnostics, and ``.vhd``/``.vhdl`` extension detection are
-supported. ``--top-module`` selects the top entity. A top entity's generics need defaults, as
-``--top-module`` does not set a VHDL generic; one without a default is refused.
+supported. ``--top-module`` selects the top entity. ``-G`` does not set a VHDL
+generic, so a top entity's generics need defaults; one without a default is
+refused.
 
 A context clause applies to one design unit and to that entity's architectures,
 as in a VHDL analyzer. The IEEE library's predefined contexts
@@ -189,6 +190,10 @@ delta later. A nonzero delay that rounds to zero at the time precision, such as
 ``1 fs`` at the default 1 ps, is not a delta: the process resumes before the
 updates.
 
+A shared variable of a type that is not protected, as VHDL-93 allows and memory
+inference uses, is accepted in an entity, architecture or block, although
+VHDL-2008 requires a protected type (IEEE 1076-2008 6.4.2.4).
+
 A signal declared in a package specification is one signal that every unit using
 the package reads and drives, through a use clause, an alias or a qualified name.
 An unresolved one may have one driver across the design; an entity that is
@@ -219,27 +224,25 @@ split it into fields. An array is one vector in the same way.
 Assertions and reports
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``assert`` and ``report`` syntax is accepted. Static assertions may be
-evaluated during elaboration. A report always lowers to a display. A message
-built from ``&`` prints each part's text: literals, ``'image`` of an integer,
-an enumeration value, a character, a control character such as ``HT``, or a
-Boolean, and any part whose characters
-are fixed at elaboration, such as a string constant or generic, a character
-constant, a slice of a string constant and a call of a function of constants
-returning a string. A part whose text is only known at run time, such as a
-string variable or signal, a character or a call of a function returning a
-string, prints its text too, and the decimal digits of an integer's
-``to_string`` do as well, and ``true`` or ``false`` for a Boolean's. An enumeration's ``to_string`` of a run-time value
-is refused with an ``Unsupported`` diagnostic, and the message then falls back
-to the text ``report`` (an assertion to ``Assertion violation.``) without
-dropping the statement. The severity picks the printed prefix: a note is
-``-Info``, a warning ``%Warning`` and an error ``%Error``, each with the time,
-file and line, as for a SystemVerilog
-``$info``, ``$warning`` and ``$error``. An error does not stop the run, as a
-VHDL implementation continues after it. A report or failing assertion of
-``severity failure`` stops the run there like ``$fatal``, so the simulation
-exits with a non-zero status. ``std.env.finish`` and ``std.env.stop`` both end
-the run with status zero; a status argument is ignored.
+``assert`` and ``report`` are accepted. Static assertions may be evaluated
+during elaboration. A report always lowers to a display. A message built from
+``&`` prints each part's text: literals, ``'image`` of an integer, an
+enumeration value, a character, a control character such as ``HT``, or a
+Boolean, and any part whose characters are fixed at elaboration, such as a
+string constant or generic, a character constant, a slice of a string constant
+and a call of a function of constants returning a string. A part whose text is
+only known at run time, such as a string variable or signal, a character or a
+call of a function returning a string, prints its text too, and the decimal
+digits of an integer's ``to_string`` do as well, and ``true`` or ``false`` for
+a Boolean's. An enumeration's ``to_string`` of a run-time value is refused. The
+severity picks the printed prefix: a note is ``-Info``, a warning ``%Warning``
+and an error ``%Error``, each with the time, file and line, as for a
+SystemVerilog ``$info``, ``$warning`` and ``$error``. An error does not stop
+the run, as a VHDL implementation continues after it. A report or failing
+assertion of ``severity failure`` stops the run there like ``$fatal``, so the
+simulation exits with a non-zero status. ``std.env.finish`` and
+``std.env.stop`` both end the run with status zero; a status argument is
+ignored.
 
 A function whose call is folded, such as one that gives a constant its value,
 prints nothing: its reports, its assertions and the lines it writes are dropped.
@@ -331,12 +334,15 @@ a static null range converted by ``to_integer`` gives 0 as numeric_std does.
 bits, where a VHDL simulator stops with an error. Using a zero-width value as a
 bit vector, such as indexing or slicing it, is not modeled.
 
-These are parsed and then refused: a resolution function in a subtype indication (only
-``resolved`` on ``std_ulogic`` is known), a ``wait`` with a timeout, a ``wait on`` part of a signal,
-several waveform elements in a sequential assignment, a delay in a conditional signal
-assignment, a block generic that is not an integer, a block port that is not associated with a
-whole signal, a generic subprogram, a generic package parameter, a package declared in a package,
-an incomplete type declaration and an allocator.
+These are parsed and then refused: a resolution function in a subtype
+indication (only ``resolved`` on ``std_ulogic`` is known), a ``wait`` with a
+timeout, a ``wait on`` part of a signal, several waveform elements in a
+sequential assignment, a delay in a conditional signal assignment in a process,
+a block generic that is not an integer, a block port that is not associated
+with a whole signal, a generic subprogram, a generic package parameter, a
+package declared in a package, an incomplete type declaration and an allocator.
+A package declared in an architecture, other than an instantiation of a generic
+package, is refused as well.
 
 A block header may declare integer generics, each with a generic map actual or a default, and
 ports. A block port is the signal its actual names. A port whose subtype has a written range, or
@@ -386,20 +392,15 @@ Known limitations
   subprograms of those packages are not checked, so ``to_integer`` is
   accepted without ``use ieee.numeric_std.all``, and a missing
   ``library ieee;`` clause is not reported, where a VHDL analyzer rejects both.
+  A type conversion such as ``unsigned(v)`` is not checked either.
   A unit that calls these subprograms almost always declares a signal or port of
   the matching type, and that type is checked, so the gap shows only in a unit
   that uses the functions on ``integer`` or ``std_logic`` alone. The frontend
   resolves these subprograms by name rather than through the package, which
   makes a precise check hard.
-- Resolution indications are not implemented. ``'image`` of an enumeration value is
-  supported as a constant, inside a ``report`` message and written to a line, not as a general
-  string.
 - Library namespace handling is simplified; library names can come from a
   libmap even for a VHDL ``work`` file in a mixed run.
 - Some legal constructs are rejected as ``BLKANDNBLK`` or ``ASSIGNIN``.
-- Process lowering snapshots the scope on entry; the signal map is
-  copy-on-write, while the other declaration tables are copied. There is no
-  scale regression test for process-heavy designs.
 - A process with a sensitivity list becomes a combinational block when it provably
   behaves like one (see :doc:`architecture`): 8000 ``process(all)`` bodies then verilate
   in about 1 s, and one that reads a memory of 16K words simulates as fast as SystemVerilog.
