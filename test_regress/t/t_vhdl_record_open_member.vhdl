@@ -20,8 +20,9 @@ architecture rtl of t is
     b : std_logic_vector;
   end record;
 
-  -- Member a keeps its own range open; only b is constrained
-  signal s : rec_t(a(open), b(3 downto 0));
+  -- Member a keeps its own range open in the first constraint; only b is constrained
+  subtype open_t is rec_t(a(open), b(3 downto 0));
+  signal s : open_t(a(1 downto 0));
 begin
   s.b <= x;
   y <= s.b;

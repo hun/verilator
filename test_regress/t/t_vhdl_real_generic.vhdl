@@ -7,7 +7,7 @@
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 -- A generic of type real is an elaboration-time value: it folds through the constant
--- folders (arithmetic, round, min and a conversion to integer), so no floating type
+-- folders (arithmetic, round, realmin and a conversion to integer), so no floating type
 -- reaches the model. The same holds for the predefined ieee.math_real functions and
 -- for a package function called with a qualified name, as open-logic's strobe
 -- generator calls work.olo_base_pkg_math.min.
@@ -46,7 +46,7 @@ end entity;
 architecture rtl of real_gen is
   constant Ratio_c : real := FREQ_g / DIV_g;
   constant Count_c : integer := integer(round(Ratio_c * 100.0));
-  constant Small_c : integer := integer(min(round(Ratio_c * 100.0), real(1000)));
+  constant Small_c : integer := integer(realmin(round(Ratio_c * 100.0), real(1000)));
   constant Pick_c : integer := work.pk.pick(Count_c, 2000);
 begin
   assert FREQ_g / DIV_g <= 1.0e6 report "ratio too large" severity failure;

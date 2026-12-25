@@ -7,8 +7,8 @@
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 package enum_pkg is
-  type a_t is (a0, a1, shared);
-  type b_t is (shared, b1, b2);
+  type a_t is (a0, a1, common);
+  type b_t is (common, b1, b2);
 end package;
 
 library ieee;
@@ -24,11 +24,11 @@ entity t is
 end;
 
 architecture rtl of t is
-  signal sa : a_t := shared;
-  signal sb : b_t := shared;
+  signal sa : a_t := common;
+  signal sb : b_t := common;
 begin
-  -- a_t's shared is position 2, b_t's is position 0
+  -- a_t's common is position 2, b_t's is position 0
   pos_o <= a_t'pos(sa) * 10 + b_t'pos(sb);
-  eq_o <= '1' when sa = shared else '0';
-  with sa select case_o <= '1' when shared, '0' when others;
+  eq_o <= '1' when sa = common else '0';
+  with sa select case_o <= '1' when common, '0' when others;
 end;

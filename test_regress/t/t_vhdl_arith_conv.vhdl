@@ -46,8 +46,8 @@ begin
   s <= conv_std_logic_vector(-1, 8);
   w <= conv_unsigned(5, 8);
   x <= conv_signed(-1, 8);
-  sl <= shl(v, n);
-  sr <= shr(v, n);
+  sl <= shl(v, conv_unsigned(n, 4));
+  sr <= shr(v, conv_unsigned(n, 4));
   lt_uu <= u4 < u3;
   lt_ss <= s4 < s3;
   lt_us <= u4 < s4;

@@ -35,6 +35,9 @@ architecture rtl of t is
   constant CA : std_logic_vector(0 to 3) := (0 => '1', others => '0');
   -- The reverse range has the same bounds in the opposite direction
   signal rs : std_logic_vector(d'reverse_range);
+  -- An alias may give an object the opposite direction, matching elements left to right
+  alias dup : std_logic_vector(0 to 3) is d;
+  alias adn : std_logic_vector(3 downto 0) is a;
 begin
   o_d0 <= d(0);
   o_d3 <= d(3);
@@ -43,8 +46,8 @@ begin
   -- A slice keeps the aggregate's own direction: a(1) is the left element
   o_sl <= a(1 to 2);
   -- A slice's left bound is its most significant element in either direction
-  o_sl2 <= d(1 to 2);
-  o_sl3 <= a(2 downto 1);
+  o_sl2 <= dup(1 to 2);
+  o_sl3 <= adn(2 downto 1);
   o_sl4 <= d(2 downto 1);
   o_ca <= CA;
   rs <= "1010";

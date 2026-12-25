@@ -12,17 +12,17 @@ use ieee.std_logic_1164.all;
 package deferred_pkg is
   -- Completed in the package body by a function call
   constant WORD_BITS : positive;
-  function word_bits return positive;
+  function default_bits return positive;
   function clog(n : positive) return natural;
 end package deferred_pkg;
 
 package body deferred_pkg is
-  function word_bits return positive is
+  function default_bits return positive is
   begin
     return 32;
   end function;
 
-  constant WORD_BITS : positive := word_bits;
+  constant WORD_BITS : positive := default_bits;
 
   function clog(n : positive) return natural is
   begin

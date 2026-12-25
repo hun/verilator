@@ -24,6 +24,7 @@ end package;
 
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 use work.sens_pkg.all;
 
 entity t is
@@ -37,7 +38,8 @@ entity t is
 end entity;
 
 architecture rtl of t is
-  signal rec : rec_t;
+  -- The initial value keeps the time-zero update of rec from counting as an activation
+  signal rec : rec_t := (a => "0000", b => '0');
   signal count : std_logic_vector(7 downto 0);
 begin
   rec.a <= rec_a;

@@ -37,7 +37,7 @@ begin
   b1 : block
     signal s : std_logic_vector(7 downto 0);
     alias top_nibble : std_logic_vector(3 downto 0) is s(7 downto 4);
-    alias accum : std_logic_vector(7 downto 0) is << signal dut.acc : std_logic_vector(7 downto 0) >>;
+    alias accum is << signal ^.dut.acc : std_logic_vector(7 downto 0) >>;
   begin
     s <= a;
     hi <= top_nibble;

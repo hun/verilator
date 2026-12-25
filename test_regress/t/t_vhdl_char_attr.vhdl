@@ -24,7 +24,7 @@ entity t is
 end entity;
 
 architecture rtl of t is
-  signal ca : character;
+  signal ca : character := 'A';
 begin
   -- 'val builds a character from its position; 'pos reads the code back
   ca <= character'val(code);
@@ -36,6 +36,6 @@ begin
   cpvs <= character'pos(character'pred(ca));
   -- static range attributes of the character type
   clow <= character'pos(character'low);
-  chgh <= character'high;
-  clen <= character'length;
+  chgh <= character'pos(character'high);
+  clen <= character'pos(character'high) - character'pos(character'low) + 1;
 end architecture;

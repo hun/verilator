@@ -32,5 +32,5 @@ architecture r of t_vhdl_formal_conv is
     port (d : out std_logic_vector(7 downto 0); a : in std_logic_vector(7 downto 0));
   end component;
 begin
-  u : inv port map (signed(d) => y, std_logic_vector(a) => x);
+  u : inv port map (signed(d) => y, a => std_logic_vector(x));
 end;

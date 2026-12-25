@@ -22,11 +22,12 @@ architecture rtl of t is
   type bits_t is array (natural range <>) of std_logic;
   type intarr_t is array (natural range <>) of integer;
   type vecarr_t is array (natural range <>) of std_logic_vector(1 downto 0);
-  function fa return intarr_t(0 to 1) is
+  subtype int2_t is intarr_t(0 to 1);
+  function fa return int2_t is
   begin
     return (1, -1);
   end function;
-  function fb return intarr_t(0 to 1) is
+  function fb return int2_t is
   begin
     return (1, 1);
   end function;
@@ -44,9 +45,9 @@ architecture rtl of t is
   constant ib : intarr_t(0 to 1) := (1, 1);
   constant ic : intarr_t(0 to 1) := (0, 9);
   constant id : intarr_t(0 to 2) := (1, -1, 2);
-  constant va : vecarr_t(0 to 1) := ("01", "10");
-  constant vb : vecarr_t(0 to 1) := ("01", "11");
-  constant vc : vecarr_t(0 to 2) := ("01", "10", "00");
+  signal va : vecarr_t(0 to 1) := ("01", "10");
+  signal vb : vecarr_t(0 to 1) := ("01", "11");
+  signal vc : vecarr_t(0 to 2) := ("01", "10", "00");
 begin
   -- Predefined arrays: equality needs equal lengths, ordering is lexicographic
   o(0) <= '1' when a = b else '0';

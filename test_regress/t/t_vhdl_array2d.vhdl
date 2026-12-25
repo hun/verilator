@@ -6,8 +6,8 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- `array (0 to 1, 3 downto 0)` is a packed two-dimensional array; element access
--- is written both as a row slice `m(i)(3 downto 0)` and a scalar `m(i, j)`.
+-- `array (0 to 1, 3 downto 0)` is a packed two-dimensional array; an element is
+-- written and read as `m(i, j)`, with one index per dimension.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -26,10 +26,12 @@ architecture a of t_vhdl_array2d is
   signal m : t2;
   signal n : t2;
 begin
-  m(0)(3 downto 0) <= a(7 downto 4);
-  m(1)(3 downto 0) <= a(3 downto 0);
-  o                <= m(1)(3 downto 0);
-  b                <= m(0, 1);
-  n(0, 0)          <= a(0);
-  c                <= n(0, 0);
+  bits : for i in 3 downto 0 generate
+    m(0, i) <= a(4 + i);
+    m(1, i) <= a(i);
+    o(i)    <= m(1, i);
+  end generate;
+  b       <= m(0, 1);
+  n(0, 0) <= a(0);
+  c       <= n(0, 0);
 end architecture;

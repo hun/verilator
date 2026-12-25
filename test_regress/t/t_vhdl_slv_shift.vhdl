@@ -12,11 +12,11 @@ use ieee.numeric_std.all;
 
 entity t is
   port (
-    sv    : in std_logic_vector(3 downto 0);
+    sv    : in bit_vector(3 downto 0);
     u     : in unsigned(3 downto 0);
     n     : in integer range 0 to 5;
-    sv_sra : out std_logic_vector(3 downto 0);
-    sv_sla : out std_logic_vector(3 downto 0);
+    sv_sra : out bit_vector(3 downto 0);
+    sv_sla : out bit_vector(3 downto 0);
     u_sra  : out unsigned(3 downto 0);
     u_sla  : out unsigned(3 downto 0)
   );

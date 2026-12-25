@@ -40,9 +40,13 @@ architecture sim of t is
   signal rx  : std_logic_vector(3 downto 0);
   signal ry  : std_logic_vector(3 downto 0);
 begin
+  s0 <= s(0);
+  s1 <= s(1);
+
   dut : process (clk)
     variable mem : t_vec(0 to 1) := (x"9", x"6");
     variable rec : t_rec(0 to 1) := ((x"3", x"4"), (x"5", x"7"));
+    variable tmp : std_logic_vector(3 downto 0);
   begin
     if rising_edge(clk) then
       mem(sel) := a;
@@ -51,10 +55,10 @@ begin
       d0 <= mem(0);
       d1 <= mem(1);
 
-      -- A signal actual with a run-time index: the update takes effect after a delta
-      neg(s(sel));
-      s0 <= s(0);
-      s1 <= s(1);
+      -- A signal element with a run-time index: the update takes effect after a delta
+      tmp := s(sel);
+      neg(tmp);
+      s(sel) <= tmp;
 
       -- A record field of an array element: the other field keeps its value
       neg(rec(sel).x);

@@ -14,14 +14,14 @@ use ieee.std_logic_1164.all;
 
 entity t is
   port (
-    v  : in  std_logic_vector(2 downto 0);
+    v  : in  bit_vector(2 downto 0);
     p  : out std_logic;
     e  : out std_logic
   );
 end entity;
 
 architecture rtl of t is
-  function parity(sel : std_logic_vector(2 downto 0)) return std_logic is
+  function parity(sel : bit_vector(2 downto 0)) return std_logic is
   begin
     case sel is
       when "000" => return '0';
@@ -35,7 +35,7 @@ architecture rtl of t is
     end case;
   end function;
 
-  function is_even(sel : std_logic_vector(2 downto 0)) return std_logic is
+  function is_even(sel : bit_vector(2 downto 0)) return std_logic is
   begin
     if sel(0) = '1' then
       case sel(2 downto 1) is

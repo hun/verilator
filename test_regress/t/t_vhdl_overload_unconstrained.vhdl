@@ -35,6 +35,7 @@ end package body;
 
 library ieee;
 use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
 
 use work.pkg.all;
 
@@ -54,9 +55,14 @@ architecture rtl of t is
   constant count_c : integer := pick(true, 3, 9);
 begin
   process (clk)
+    variable codes : std_logic_vector(31 downto 0);
   begin
     if rising_edge(clk) then
-      o <= taken_c(1) & taken_c(2) & taken_c(3) & taken_c(4);
+      for i in 1 to 4 loop
+        codes(39 - 8 * i downto 32 - 8 * i) :=
+            std_logic_vector(to_unsigned(character'pos(taken_c(i)), 8));
+      end loop;
+      o <= codes;
       n <= std_logic_vector(to_unsigned(count_c, 4));
     end if;
   end process;

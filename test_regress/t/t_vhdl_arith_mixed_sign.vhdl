@@ -26,7 +26,7 @@ begin
   ss <= signed(s);
   -- The sum of an unsigned and a signed operand is signed, one bit wider than the
   -- unsigned operand when that is the wider one
-  sum <= std_logic_vector(uu + ss);
-  diff <= std_logic_vector(uu - ss);
+  sum <= std_logic_vector(signed'(uu + ss));
+  diff <= std_logic_vector(signed'(uu - ss));
   wide <= std_logic_vector(conv_unsigned(uu + ss, 6));
 end architecture rtl;

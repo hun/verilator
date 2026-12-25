@@ -9,6 +9,7 @@
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
+use ieee.math_real.all;
 
 entity t is
   port (
@@ -25,7 +26,7 @@ entity t is
 end entity t;
 
 architecture rtl of t is
-  signal sig_r : real;
+  signal sig_r : real := 0.0;
 begin
   -- Driven from an input, so the value is only known at run time
   sig_r <= real(to_integer(unsigned(i_in))) / 4.0;

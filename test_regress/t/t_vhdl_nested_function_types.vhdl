@@ -18,9 +18,9 @@ architecture rtl of t is
 
   -- The inner function names a type of the architecture in its formal and its result,
   -- and reads a local of the outer one
-  function outer return bits_t is
+  impure function outer return bits_t is
     variable base : bits_t(0 to 1) := ("01", "10");
-    function inner(p : bits_t; n : natural) return bits_t is
+    impure function inner(p : bits_t; n : natural) return bits_t is
       variable r : bits_t(p'range) := p;
     begin
       r(n) := base(1);
