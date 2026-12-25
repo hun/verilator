@@ -623,6 +623,7 @@ class Lowering final {
     //! Set while a wait process lowers its body: a bare `wait;` reached at run time
     //! sets this flag, which gates every later activation
     AstVar* m_suspendFlagp = nullptr;
+    AstVar* m_deltaTogglep = nullptr;  // Resumes the process being lowered from a zero wait
     //! Set while a process with several waits lowers: each wait becomes a timing control
     //! in place
     bool m_seqWait = false;
@@ -1714,7 +1715,8 @@ class Lowering final {
     AstNodeStmt* lowerAssert(const Stmt& stmt);
     AstNodeStmt* assertBody(FileLine* flp, const Expr& condition, const Expr* messagep,
                             Stmt::Severity severity);
-    AstNodeStmt* lowerDelay(const Expr& expr, FileLine* flp);
+    AstNodeStmt* makeDeltaWait(FileLine* flp);
+    AstNodeStmt* lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta = false);
     //! Hierarchical reads of the process being lowered, which sensitize a process(all)
     std::vector<AstNodeExpr*> m_externalReads;
     bool m_recordExternals = false;  // A process body is being lowered

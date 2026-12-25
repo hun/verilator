@@ -1692,6 +1692,7 @@ void Lowering::lowerWaitProcess(const Process& process) {
     WaitProcessLowering ctx;
     ctx.processp = &process;
     ctx.flp = flp;
+    m_deltaTogglep = nullptr;
     ctx.waitIndex = process.body.size();
     ctx.stopIndex = process.body.size();
     if (needsSequentialWaits(process)) {
@@ -1862,7 +1863,7 @@ void Lowering::lowerSequentialWaitProcess(const Process& process) {
 AstNodeStmt* Lowering::lowerSequentialWait(const Stmt& stmt) {
     FileLine* const flp = stmt.flp;
     if (stmt.waitForever) return new AstWait{flp, bitConst(flp, '0'), nullptr};
-    if (stmt.delay) return lowerDelay(*stmt.delay, flp);
+    if (stmt.delay) return lowerDelay(*stmt.delay, flp, true);
     AstSenItem* itemsp = nullptr;
     AstNodeExpr* condp = nullptr;
     AstNodeStmt* condPendingp = nullptr;  // Temporaries of the condition
@@ -1923,7 +1924,7 @@ void Lowering::lowerTimedWaitProcess(const WaitProcessLowering& ctx) {
     // A timed wait suspends the process until the delay expires and the process then
     // runs again from the top, so its whole body repeats
     AstNodeStmt* bodyp = lowerStmtRange(process.body, 0, ctx.waitIndex);
-    AstNodeStmt* const delayp = lowerDelay(*ctx.waitp->delay, flp);
+    AstNodeStmt* const delayp = lowerDelay(*ctx.waitp->delay, flp, true);
     if (!delayp) {
         m_suspendFlagp = nullptr;
         return;
@@ -2593,24 +2594,54 @@ AstNodeStmt* Lowering::assertBody(FileLine* flp, const Expr& condition, const Ex
     return new AstIf{flp, failp, bodyp, nullptr};
 }
 
-AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp) {
+//! Suspend the process until the signal updates that are due have been applied
+AstNodeStmt* Lowering::makeDeltaWait(FileLine* flp) {
+    // The toggle is applied together with those updates, so its change resumes the process
+    // after them. Each process has its own, so it wakes no other one
+    if (!m_deltaTogglep) {
+        m_deltaTogglep
+            = new AstVar{flp, VVarType::VAR, "__Vwait_" + std::to_string(++m_loopSeq) + "__delta",
+                         findBasic(flp, VBasicDTypeKwd::BIT)};
+        m_modp->addStmtsp(m_deltaTogglep);
+    }
+    AstNodeExpr* const notp = new AstNot{flp, new AstVarRef{flp, m_deltaTogglep, VAccess::READ}};
+    notp->dtypep(m_deltaTogglep->dtypep());
+    AstNodeStmt* const togglep
+        = new AstAssignDly{flp, new AstVarRef{flp, m_deltaTogglep, VAccess::WRITE}, notp};
+    AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED,
+                                             new AstVarRef{flp, m_deltaTogglep, VAccess::READ}};
+    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+        togglep, new AstEventControl{flp, new AstSenTree{flp, itemp}, nullptr});
+}
+
+//! Lower a delay; `zeroIsDelta` makes a zero time a delta cycle, as a `wait for` needs
+AstNodeStmt* Lowering::lowerDelay(const Expr& expr, FileLine* flp, bool zeroIsDelta) {
     // Like an SV time literal: V3Width scales the seconds to the module's timeunit, which
     // is only known after the frontend has run
     int64_t fs = 0;
     AstNodeExpr* secondsp = nullptr;
+    AstNodeExpr* zerop = nullptr;  // Whether a run-time delay is zero
     if (evalInt(expr, fs)) {
+        if (zeroIsDelta && fs == 0) return makeDeltaWait(flp);
         secondsp = new AstConst{flp, AstConst::RealDouble{}, static_cast<double>(fs) * 1e-15};
     } else {
         // A run-time delay is a 64-bit count of femtoseconds
         const VType type = timeType(flp);
-        AstNodeExpr* const countp = lowerExpr(expr, &type);
+        AstNodeExpr* countp = lowerExpr(expr, &type);
         if (!countp) return nullptr;
-        secondsp = new AstMulD{flp, new AstIToRD{flp, resizeExpr(countp, type, flp)},
+        countp = resizeExpr(countp, type, flp);
+        if (zeroIsDelta) {
+            zerop = new AstEq{flp, countp->cloneTree(false), makeTimeConst(flp, 0)};
+            zerop->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+        }
+        secondsp = new AstMulD{flp, new AstIToRD{flp, countp},
                                new AstConst{flp, AstConst::RealDouble{}, 1e-15}};
     }
     AstTimeImport* const timep = new AstTimeImport{flp, secondsp};
     timep->dtypeSetDouble();
-    return new AstDelay{flp, timep, false};
+    AstNodeStmt* const delayp = new AstDelay{flp, timep, false};
+    if (!zerop) return delayp;
+    return takePendingFor(new AstIf{flp, zerop, makeDeltaWait(flp), delayp});
 }
 
 AstNodeStmt* Lowering::lowerWhile(const Stmt& stmt) {

@@ -192,8 +192,11 @@ does not fold becomes a runtime loop over a fresh integer variable that the body
 reads and writes through the scope, with the bound captured into a temporary at
 entry so the trip count cannot change. A ``wait for`` becomes an ``AstDelay``
 scaled to the module's time unit, defaulting to one picosecond when the design
-has no timescale; a zero ``after`` in a process body is a delta, and a longer
-one there is refused.
+has no timescale. A ``wait for`` of zero is instead a toggle of a one-bit helper
+variable of the process with an ``AstAssignDly``, and an ``AstEventControl`` on
+its change, so the process resumes once the pending signal updates are applied; a
+delay only known at run time selects between the two with an ``AstIf``. A zero
+``after`` in a process body is a delta, and a longer one there is refused.
 
 **Choice lists.** Every case and selected-assignment choice list is validated as
 it lowers: a value covered twice (an overlapping range is one), a second
@@ -252,7 +255,7 @@ What it may not do
 The frontend may not add a V3 AST node, a V3 pass or a runtime primitive. Every
 construct is expressed with nodes the middle end already has: ``AstAlways``,
 ``AstAssign``, ``AstAssignDly``, ``AstIf``, ``AstCase``, ``AstLoop`` with
-``AstLoopTest``, ``AstDelay``, ``AstInitial``, ``AstInitialStatic``,
+``AstLoopTest``, ``AstDelay``, ``AstEventControl``, ``AstInitial``, ``AstInitialStatic``,
 ``AstDisplay``, ``AstStop`` and ``AstFinish``. Where a construct has no such expression, the
 frontend refuses it with a diagnostic rather than extending the middle end, and
 the finding is recorded instead.

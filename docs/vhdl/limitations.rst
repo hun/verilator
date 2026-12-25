@@ -161,11 +161,16 @@ lists are honored as written. ``postponed`` on a process or an assertion is
 accepted and ignored: the statement runs with the others, not at the end of the
 time step.
 
-``wait for 0 ns`` is not a delta cycle. VHDL resumes the process after the
-signal updates that are due (IEEE 1076-2008 14.7.5), so after
-``s <= 7; wait for 0 ns;`` the process reads 7. Here the wait resumes the
-process before those updates are applied, and ``s`` still holds its old value.
-A test bench that relies on the delta should wait a nonzero time instead.
+``wait for 0 ns`` is a delta cycle: the process resumes after the signal updates
+that are due (IEEE 1076-2008 14.7.5.3), so after ``s <= 7; wait for 0 ns;`` it
+reads 7. The same holds for a delay computed at run time while it is zero. A
+register clocked by such an update changes one delta later, as in VHDL.
+Combinational logic does not take a delta of its own: with a concurrent
+``w <= s + 1``, ``w`` is already 8 when the process resumes, where VHDL shows it
+after one more ``wait for 0 ns``. A ``force`` and a ``release`` apply at once, not a
+delta later. A nonzero delay that rounds to zero at the time precision, such as
+``1 fs`` at the default 1 ps, is not a delta: the process resumes before the
+updates.
 
 A signal declared in a package specification is one signal that every unit using
 the package reads and drives, through a use clause, an alias or a qualified name.
@@ -246,7 +251,7 @@ Timing
 ~~~~~~
 
 ``wait for`` is supported: a timed process lowers to an initial block that
-repeats after an ``AstDelay``. A nonzero ``after`` on a concurrent signal
+repeats after the wait. A nonzero ``after`` on a concurrent signal
 assignment is also supported: it lowers to a delayed continuous assignment, so
 the target takes each change of the value one delay later, and a pulse shorter
 than the delay never reaches it (the inertial delay of IEEE 1076-2008 10.5.2.1).
@@ -256,8 +261,8 @@ computed at run time, such as ``wait for n * 10 ns`` with ``n`` a signal. A zero
 ``transport``, ``inertial`` and ``reject``. A process with more than one ``wait``,
 or a ``wait`` inside an ``if``, ``case``, ``for``, ``while`` or bare ``loop``, or
 inside a procedure the process calls, lowers to one timed block that repeats its body:
-``wait for`` is a delay, ``wait on`` and ``wait until`` are an event control, and a bare
-``wait;`` suspends the process for good. This needs a timing build such as
+``wait for`` is a delay, or a delta when it is zero, ``wait on`` and ``wait until`` are an
+event control, and a bare ``wait;`` suspends the process for good. This needs a timing build such as
 ``--binary``. A ``wait until`` that names an edge resumes on that edge only. A ``while``
 or bare ``loop`` in a process body runs at run time, with ``exit`` and ``next``, and its
 condition is tested before each iteration.
