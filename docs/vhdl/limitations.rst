@@ -133,8 +133,18 @@ Value model
 ``'-'`` become X in constants but 0 or 1 at run time. A ``'Z'`` constant is
 preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
-where VHDL produces ``'X'``. VHDL starts an object with no initializer at
-``'U'`` or ``T'left``; the model starts it at 0 by default.
+where VHDL produces ``'X'``.
+
+An integer, enumeration or real object with no initializer starts at ``T'left`` (IEEE
+1076-2008 6.4.2.3 and 6.4.2.4): ``integer`` at -2147483648, ``integer range 3 to 9`` at 3. The
+same holds for each such element of an array or record, an ``out`` port and an ``out`` variable
+parameter. ``std_logic`` and its vectors start at 0 by default, where VHDL starts them at
+``'U'``. An index is not checked, so one that still holds ``integer'left`` stops a VHDL
+simulation, while the model reads or writes some element of the array, or none.
+
+A signal that a concurrent assignment or an instance drives gets its first value when the model
+settles. A process that reads it at time zero, before any ``wait``, may read 0 instead of
+``T'left``.
 
 The matching operators ``?=`` and ``?/=`` on two ``std_logic`` character literals fold from
 the table of IEEE 1076-2008 9.2.3, so ``'1' ?= 'W'`` is ``'X'``. At run time they compare the
@@ -145,9 +155,10 @@ Verilator's reset randomization applies as for SystemVerilog. With
 :vlopt:`--x-initial` ``unique``, its default, running the model with
 ``+verilator+rand+reset+2`` starts vectors and ``std_logic`` signals that have
 no initializer at random values, chosen by ``+verilator+seed+<value>``, which
-exposes a missing reset. An object with an explicit initializer keeps it.
-``integer`` objects are not randomized and always start at 0, as a
-SystemVerilog ``int`` does.
+exposes a missing reset. An object with an explicit initializer keeps it, and
+so does a part of an object whose ``T'left`` is not 0. ``integer`` objects are
+not randomized; an enumeration, or an array or record element, whose ``T'left``
+is encoded as 0 is.
 
 Signals, variables and scheduling
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

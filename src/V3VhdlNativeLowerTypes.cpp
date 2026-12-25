@@ -34,10 +34,12 @@
 #include <deque>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -980,6 +982,270 @@ bool Lowering::rejectUnmodelledObject(const VType& type, FileLine* flp, bool all
     return rejectNested(type, rejectNested, 0);
 }
 
+//! How many of a type's scalars start at a value other than 0
+enum class NonzeroDefaults : uint8_t { NONE, SOME, ALL };
+static NonzeroDefaults nonzeroDefaults(const VType& type) {
+    if (type.kind == VType::ARRAY) {
+        return type.elemp && type.width > 0 ? nonzeroDefaults(*type.elemp) : NonzeroDefaults::NONE;
+    }
+    if (type.kind != VType::RECORD) {
+        return type.leftValue != 0 ? NonzeroDefaults::ALL : NonzeroDefaults::NONE;
+    }
+    bool any = false;
+    bool all = true;
+    for (const VField& field : type.fields.data()) {
+        const NonzeroDefaults member = nonzeroDefaults(*field.type);
+        any |= member != NonzeroDefaults::NONE;
+        all &= member == NonzeroDefaults::ALL;
+    }
+    return !any ? NonzeroDefaults::NONE : all ? NonzeroDefaults::ALL : NonzeroDefaults::SOME;
+}
+
+//! Set the bits of `num` from `lsb` up to the default value of `type`; they are 0 before
+static void fillDefault(V3Number& num, int lsb, const VType& type) {
+    if (nonzeroDefaults(type) == NonzeroDefaults::NONE) return;
+    if (type.kind == VType::RECORD) {
+        for (const VField& field : type.fields.data()) {
+            fillDefault(num, lsb + field.offset, *field.type);
+        }
+    } else if (type.kind == VType::ARRAY) {
+        V3Number elem{num.fileline(), type.elemWidth, 0u};
+        fillDefault(elem, 0, *type.elemp);
+        for (int offset = 0; offset < type.width; offset += type.elemWidth) {
+            num.opSelInto(elem, lsb + offset, type.elemWidth);
+        }
+    } else {
+        const V3Number value{num.fileline(), type.width,
+                             static_cast<uint32_t>(static_cast<int32_t>(type.leftValue))};
+        num.opSelInto(value, lsb, type.width);
+    }
+}
+
+AstNodeExpr* Lowering::makeDefaultValue(FileLine* flp, const VType& type) const {
+    if (type.kind == VType::REAL) {
+        AstConst* const constp = new AstConst{flp, AstConst::RealDouble{}, type.leftValue};
+        constp->dtypep(type.dtp);
+        return constp;
+    }
+    V3Number num{flp, type.width, 0u};
+    fillDefault(num, 0, type);
+    AstConst* const constp = new AstConst{flp, num};
+    constp->dtypep(type.dtp);
+    return signedConst(constp);
+}
+
+void Lowering::addDefaults(AstNodeModule* modp, AstVar* varp, const VType& type, AstVar* basep,
+                           int offset, const Drivers* driversp, AstNodeStmt*& stmtsp) {
+    // A larger array is filled by a loop, which costs no constant of its size
+    static constexpr int MAX_CONST_WIDTH = 4096;
+    const NonzeroDefaults nonzero = nonzeroDefaults(type);
+    // A part that starts at 0 is left alone, so that reset randomization still applies to it
+    if (nonzero == NonzeroDefaults::NONE) return;
+    const auto isDriven = [&](int lsb, int width) {
+        if (!driversp || driversp->continuous.empty()) return false;
+        const auto beginIt = driversp->continuous.begin() + lsb;
+        return std::find(beginIt, beginIt + width, true) != beginIt + width;
+    };
+    const bool driven = isDriven(offset, type.width);
+    if (driven && type.kind != VType::ARRAY && type.kind != VType::RECORD) return;
+    // checkDrivers takes a continuous assignment with an index to drive the whole variable
+    const bool noLoop = driversp && driversp->continuousOnly();
+    FileLine* const flp = varp->fileline();
+    const VType intT = intType(flp);
+    const auto lsbAt = [&](int lsb) -> AstNodeExpr* {
+        AstConst* const constp = makeIntConst(flp, lsb);
+        if (!basep) return constp;
+        AstNodeExpr* const addp
+            = new AstAdd{flp, new AstVarRef{flp, basep, VAccess::READ}, constp};
+        addp->dtypep(intT.dtp);
+        return addp;
+    };
+    const auto add = [&stmtsp](AstNodeStmt* stmtp) {
+        stmtsp = stmtsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, stmtp) : stmtp;
+    };
+    if (nonzero == NonzeroDefaults::ALL && !driven
+        && (type.kind != VType::ARRAY || type.width <= MAX_CONST_WIDTH || noLoop)) {
+        AstNodeExpr* lhsp = new AstVarRef{flp, varp, VAccess::WRITE};
+        if (type.width != varp->width()) {
+            lhsp = new AstSel{flp, lhsp, lsbAt(offset), type.width};
+            lhsp->dtypep(type.dtp);
+        }
+        add(new AstAssign{flp, lhsp, makeDefaultValue(flp, type)});
+        return;
+    }
+    if (type.kind == VType::RECORD) {
+        for (const VField& field : type.fields.data()) {
+            addDefaults(modp, varp, *field.type, basep, offset + field.offset, driversp, stmtsp);
+        }
+        return;
+    }
+    if (driven || noLoop) {
+        for (int element = 0; element < type.width;) {
+            VType part = *type.elemp;
+            const int start = element;
+            element += type.elemWidth;
+            if (!noLoop && !isDriven(offset + start, type.elemWidth)) {
+                // A run of undriven elements is an array of its own
+                while (element < type.width && !isDriven(offset + element, type.elemWidth)) {
+                    element += type.elemWidth;
+                }
+                part = type;
+                part.width = element - start;
+                part.dtp = findVectorWidth(flp, type.kwd, VSigning::NOSIGN, part.width);
+            }
+            addDefaults(modp, varp, part, nullptr, offset + start, driversp, stmtsp);
+        }
+        return;
+    }
+    // Step a variable over the bit offsets of the elements
+    AstVar* const lsbVarp
+        = newInternalVar(flp, "__Vdefault_" + std::to_string(++m_loopSeq), intT.dtp);
+    modp->addStmtsp(lsbVarp);
+    AstNodeStmt* bodysp = nullptr;
+    addDefaults(modp, varp, *type.elemp, lsbVarp, 0, nullptr, bodysp);
+    AstLoop* const loopp = new AstLoop{flp};
+    AstNodeExpr* const testp
+        = new AstLt{flp, new AstVarRef{flp, lsbVarp, VAccess::READ}, lsbAt(offset + type.width)};
+    testp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
+    loopp->addStmtsp(new AstLoopTest{flp, loopp, testp});
+    loopp->addStmtsp(bodysp);
+    AstNodeExpr* const nextp = new AstAdd{flp, new AstVarRef{flp, lsbVarp, VAccess::READ},
+                                          makeIntConst(flp, type.elemWidth)};
+    nextp->dtypep(intT.dtp);
+    loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, lsbVarp, VAccess::WRITE}, nextp});
+    add(new AstAssign{flp, new AstVarRef{flp, lsbVarp, VAccess::WRITE}, lsbAt(offset)});
+    add(loopp);
+}
+
+AstVar* Lowering::newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp) {
+    FileLine* const quietFlp = new FileLine{flp};
+    quietFlp->modifyWarnOff(V3ErrorCode::UNDRIVEN, true);
+    quietFlp->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);
+    return new AstVar{quietFlp, VVarType::VAR, name, dtp};
+}
+
+AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const Expr& init) {
+    FileLine* const flp = varp->fileline();
+    AstNodeExpr* const rhsp = lowerExpr(init, &type);
+    if (!rhsp) return nullptr;
+    if (!valueConforms(type, init, "initial value")) {
+        rhsp->deleteTree();
+        return nullptr;
+    }
+    return new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                         resizeExpr(rhsp, type, flp)};
+}
+
+void Lowering::emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& type,
+                                const Expr* initp) {
+    if (!initp) {
+        m_defaultObjects.push_back({varp, type, nullptr});
+    } else if (AstNodeStmt* const assignp = makeInitialAssign(varp, type, *initp)) {
+        modp->addStmtsp(new AstInitialStatic{varp->fileline(), assignp});
+    }
+}
+
+void Lowering::emitDefaultValues(AstNodeModule* modp) {
+    // What a continuous assignment or an instance drives has its value once the model settles.
+    // A default there would only be a second write, which keeps V3Dfg from splitting the
+    // variable and so can bring up UNOPTFLAT. So does an initial value for the rest of the
+    // variable, which is assigned continuously too unless something else writes the variable.
+    std::unordered_map<const AstVar*, Drivers> drivers;
+    for (const DefaultObject& object : m_defaultObjects) {
+        if (object.initp || nonzeroDefaults(object.type) != NonzeroDefaults::NONE) {
+            drivers[object.varp];
+        }
+    }
+    const auto addContinuous = [&](AstNode* stmtp, AstVarRef* writep) {
+        const auto it = drivers.find(writep->varp());
+        if (it == drivers.end()) return;
+        std::vector<bool>& bits = it->second.continuous;
+        bits.resize(writep->varp()->width());
+        int lsb = 0;
+        int width = 0;
+        // An index outside the bounds, which a later pass reports, names no bits
+        if (!selectedBits(writep, lsb, width) || lsb < 0
+            || lsb > static_cast<int>(bits.size()) - width) {
+            it->second.other = true;
+            return;
+        }
+        const auto beginIt = bits.begin() + lsb;
+        // Every choice of a selected assignment writes the same bits
+        if (std::find(beginIt, beginIt + width, false) == beginIt + width) return;
+        // One that reads what it drives, as `x <= d when en else x`, holds the default
+        const bool holds = stmtp->exists([&](AstVarRef* refp) {
+            int readLsb = 0;
+            int readWidth = 0;
+            if (refp->varp() != writep->varp() || refp->access() != VAccess::READ) return false;
+            selectedBits(refp, readLsb, readWidth);
+            return readLsb < lsb + width && lsb < readLsb + readWidth;
+        });
+        if (holds) {
+            it->second.other = true;
+        } else {
+            std::fill_n(beginIt, width, true);
+        }
+    };
+    const auto addWrites = [&](AstNode* stmtp) {
+        if (const AstCell* const cellp = VN_CAST(stmtp, Cell)) {
+            for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                if (!pinp->exprp()) continue;
+                pinp->exprp()->foreach([&](AstVarRef* refp) {
+                    if (refp->access() == VAccess::WRITE) addContinuous(pinp, refp);
+                });
+            }
+            return;
+        }
+        const AstAlways* const alwaysp = VN_CAST(stmtp, Always);
+        // An assignment under a condition, or one with a delay, leaves the default visible.
+        // Only the case of a selected assignment is known to write in every choice.
+        const bool called = m_concurrentCalls.count(stmtp);
+        const bool continuous = alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN
+                                && !stmtp->exists([called](const AstNode* nodep) {
+                                       const AstNodeAssign* const assignp
+                                           = VN_CAST(nodep, NodeAssign);
+                                       return VN_IS(nodep, If) || (called && VN_IS(nodep, Case))
+                                              || (assignp && assignp->timingControlp());
+                                   });
+        stmtp->foreach([&](AstVarRef* refp) {
+            if (refp->access() != VAccess::WRITE) return;
+            if (continuous) {
+                addContinuous(stmtp, refp);
+            } else {
+                const auto it = drivers.find(refp->varp());
+                if (it != drivers.end()) it->second.other = true;
+            }
+        });
+    };
+    for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) addWrites(stmtp);
+    for (AstNode* const runp : m_firstRuns) addWrites(runp);
+    for (const DefaultObject& object : m_defaultObjects) {
+        AstVar* const varp = object.varp;
+        const auto it = drivers.find(varp);
+        if (it == drivers.end()) continue;
+        Drivers& driver = it->second;
+        if (object.initp && driver.continuousOnly()) {
+            object.initp->deleteTree();
+            continue;
+        }
+        // V3Dfg takes the square of this in memory for the elements of a continuous assignment
+        static constexpr int MAX_CONTINUOUS_WIDTH = 1 << 14;
+        if (varp->width() > MAX_CONTINUOUS_WIDTH) driver.other = true;
+        AstNodeStmt* stmtsp = object.initp;
+        if (!stmtsp) addDefaults(modp, varp, object.type, nullptr, 0, &driver, stmtsp);
+        if (!stmtsp) continue;
+        if (driver.continuousOnly()) {
+            modp->addStmtsp(
+                new AstAlways{varp->fileline(), VAlwaysKwd::CONT_ASSIGN, nullptr, stmtsp});
+        } else {
+            // Ahead of the time-zero run of the processes, which may read it
+            varp->addNextHere(new AstInitialStatic{varp->fileline(), stmtsp});
+        }
+    }
+    m_defaultObjects.clear();
+    m_concurrentCalls.clear();
+}
+
 AstNodeDType* Lowering::enumDType(FileLine* flp, const TypeDecl& decl, int width) {
     AstBasicDType* const basep = m_rootp->typeTablep()->findLogicBitDType(
         flp, VBasicDTypeKwd::LOGIC, width, width, VSigning::UNSIGNED);
@@ -1178,7 +1444,8 @@ bool Lowering::resolveArrayElement(const TypeDecl& decl, VType& elem) {
             unsupportedError(flp, "non-static array range");
             return false;
         }
-        const VType intElem = intType(flp);
+        VType intElem;
+        predefinedIntegerType(flp, "integer", intElem);
         elem.kind = VType::ARRAY;
         elem.kwd = VBasicDTypeKwd::LOGIC;
         elem.signing = VSigning::UNSIGNED;
@@ -1714,6 +1981,9 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         type.left = static_cast<int>(left);
         type.right = static_cast<int>(right);
         type.ascending = ascending;
+        if (type.kind == VType::INT || type.kind == VType::ENUM) {
+            type.leftValue = static_cast<double>(left);
+        }
         if (type.kind == VType::INT) {
             type.intLow = static_cast<int>(std::min(left, right));
             type.intHigh = static_cast<int>(std::max(left, right));
@@ -1747,6 +2017,7 @@ bool Lowering::applyRange(const TypeSpec& spec, VType& type) {
         if (type.kind == VType::INT) {
             type.intLow = it->second.intLow;
             type.intHigh = it->second.intHigh;
+            type.leftValue = it->second.leftValue;
         } else if (type.isVector()) {
             if (!arrayWidthFits(flp, type)) return false;
             type.width = type.elemWidth * type.length();
@@ -2146,6 +2417,9 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
     if (mark == "character") {
         out = vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::UNSIGNED, 8);
         out.typeName = "character";
+        if (spec.left && spec.left->kind == Expr::CHAR_LIT) {
+            out.leftValue = static_cast<unsigned char>(spec.left->charValue);
+        }
         return true;
     }
     if (mark == "string") {
@@ -2176,7 +2450,10 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         return true;
     }
     if (mark == "integer" || mark == "natural" || mark == "positive") {
+        VType bounds;
+        predefinedIntegerType(flp, mark, bounds);
         out = intType(flp);
+        out.leftValue = bounds.leftValue;
         out.intLow = mark == "positive" ? 1 : 0;
         out.intHigh = mark == "integer" ? 0x7fffffff : 0x7fffffff;
         return applyRange(spec, out);
@@ -2194,6 +2471,9 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         out.width = 64;
         out.kwd = VBasicDTypeKwd::DOUBLE;
         out.typeName = "real";
+        out.leftValue = std::numeric_limits<double>::lowest();
+        // Only the left bound is kept; the range is not checked
+        if (spec.left && !evalReal(*spec.left, out.leftValue)) out.leftValue = 0;
         return true;
     }
     if (mark == "text" || mark == "line") {
@@ -2218,7 +2498,8 @@ bool Lowering::resolveTypePredefined(const TypeSpec& spec, const std::string& ma
         } else if (mark == "time_vector") {
             elem = timeType(flp);
         } else {
-            elem = intType(flp);
+            // The mark is the element's with a "_vector" suffix
+            predefinedIntegerType(flp, mark.substr(0, mark.rfind('_')), elem);
         }
         out = VType{};
         out.kind = VType::ARRAY;

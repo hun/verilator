@@ -125,6 +125,9 @@ struct VType final {
     bool unconstrainedBase = false;  // ARRAY: the base type's index range is open, as in `<>`
     int intLow = 0;  // INTEGER subtype bounds
     int intHigh = 0;  // Upper bound of the INTEGER subtype
+    // Scalar T'left as the model encodes it, where an object with no initializer starts
+    // (IEEE 1076-2008 6.4.2.3, 6.4.2.4). A double holds every 32-bit integer exactly.
+    double leftValue = 0;
     VTypeP elemp;  // ARRAY: element type
     int elemWidth = 1;  // ARRAY: width of one element
     VSharedList<VField> fields;  // RECORD: most significant element first

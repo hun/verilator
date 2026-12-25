@@ -547,6 +547,14 @@ class Lowering final {
         FileLine* flp = nullptr;  // Source location
         std::string owner;  // Unit that declared it: only that unit completes it
     };
+    //! An object whose value before its first driver depends on what drives it
+    struct DefaultObject final {
+        AstVar* varp;
+        VType type;
+        AstNodeStmt* initp;  // Assignment of a port's declared default, null for the implicit one
+    };
+    std::vector<DefaultObject> m_defaultObjects;  // Of the module, until its drivers are known
+    std::unordered_set<const AstNode*> m_concurrentCalls;  // Processes of concurrent calls
     // Package constants whose initialization is deferred
     std::vector<DeferredConst> m_deferredConsts;
     std::string m_unitName;  // Unit being emitted, which owns its deferred constants
@@ -772,6 +780,7 @@ class Lowering final {
         if (!isPredefinedIntegerMark(mark)) return false;
         out = intType(flp);
         out.left = mark == "integer" ? -0x80000000 : (mark == "natural" ? 0 : 1);
+        out.leftValue = out.left;
         out.right = 0x7fffffff;
         out.ascending = true;
         return true;
@@ -956,6 +965,8 @@ class Lowering final {
         constp->dtypep(type.dtp);
         return signedConst(constp);
     }
+    //! The value an object of this type with no initializer starts at
+    AstNodeExpr* makeDefaultValue(FileLine* flp, const VType& type) const;
     //! Constant from a character string: an unsigned vector of 8-bit codes with the
     //! first character in the most significant byte, matching a string generic's layout
     AstConst* makeStringConst(FileLine* flp, const std::string& text) const {
@@ -1144,6 +1155,25 @@ class Lowering final {
     //! Resolve a generic type association such as `std_logic_vector(3 downto 0)`
     bool resolveTypeActual(const Expr& actual, VType& out);
     bool reserveName(const std::string& folded, const std::string& spelling, FileLine* flp);
+    //! The assignment of an initial value to `varp`, or null with the reason reported
+    AstNodeStmt* makeInitialAssign(AstVar* varp, const VType& type, const Expr& init);
+    //! Give a declared object of the module its initial value, or note that it starts at the
+    //! default of its type
+    void emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& type, const Expr* initp);
+    //! Emit the default values noted for the module, once all its drivers are known
+    void emitDefaultValues(AstNodeModule* modp);
+    //! What drives an object of the module that has no initial value
+    struct Drivers final {
+        std::vector<bool> continuous;  // Bits a continuous assignment or an instance drives
+        bool other = false;  // Something else writes the variable
+        bool continuousOnly() const { return !continuous.empty() && !other; }
+    };
+    //! Append the assignments that give the part of `varp` at bit `offset` past the value of
+    //! `basep`, when set, the default value of `type`, but for the bits driven continuously
+    void addDefaults(AstNodeModule* modp, AstVar* varp, const VType& type, AstVar* basep,
+                     int offset, const Drivers* driversp, AstNodeStmt*& stmtsp);
+    //! A variable of the frontend's own, which gets no unused or undriven warning
+    static AstVar* newInternalVar(FileLine* flp, const std::string& name, AstNodeDType* dtp);
     AstNodeDType* enumDType(FileLine* flp, const TypeDecl& decl, int width);
     bool applyRange(const TypeSpec& spec, VType& type);
     //! Whether an array of this length and element width stays within MAX_TYPE_WIDTH
@@ -2093,7 +2123,8 @@ class Lowering final {
     void captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env);
     AstNodeExpr* inlineBinding(FileLine* flp, const std::string& name, bool write) const;
     bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, InlineEnv& env,
-                               AstNodeStmt*& prologsp, bool lvalueFormals, bool concurrent);
+                               AstNodeStmt*& prologsp, AstNodeStmt*& epilogsp, bool lvalueFormals,
+                               bool concurrent);
     AstNodeExpr* lowerFunctionCall(const Expr& call, const VType* contextp,
                                    const SubprogramDecl* forcedp = nullptr);
     bool visibleRef(const SubprogramDecl* declp, SubprogramRef& out) const;

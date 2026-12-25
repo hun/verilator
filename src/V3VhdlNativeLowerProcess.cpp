@@ -419,20 +419,7 @@ void Lowering::emitProcessDecls(const Process& process) {
                 }
                 continue;
             }
-            if (!decl.init) continue;
-            AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
-            AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);
-            if (!rhsp) {
-                lhsp->deleteTree();
-                continue;
-            }
-            if (!valueConforms(type, *decl.init, "initial value")) {
-                rhsp->deleteTree();
-                lhsp->deleteTree();
-                continue;
-            }
-            rhsp = resizeExpr(rhsp, type, decl.flp);
-            m_modp->addStmtsp(new AstInitialStatic{decl.flp, new AstAssign{decl.flp, lhsp, rhsp}});
+            emitInitialValue(m_modp, varp, type, decl.init.get());
         }
     }
     finishDeferredTypes();

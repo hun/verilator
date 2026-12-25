@@ -538,21 +538,23 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
         }
         m_packageSignals[name.first] = signal;
         m_scope[name.first] = VarInfo{signal.varp, type};
-        if (reused || !decl.init) continue;
-        AstNodeExpr* const lhsp = new AstVarRef{decl.flp, signal.varp, VAccess::WRITE};
-        AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);
-        if (rhsp && valueConforms(type, *decl.init, "initial value")) {
-            rhsp = resizeExpr(rhsp, type, decl.flp);
-            if (AstConst* const constp = foldStatic(rhsp)) {
-                VL_DO_DANGLING(rhsp->deleteTree(), rhsp);
-                rhsp = constp;
-                m_designp->packageSignalValues[signal.varp] = constp;
-            }
-            m_pkgp->addStmtsp(new AstInitialStatic{decl.flp, new AstAssign{decl.flp, lhsp, rhsp}});
-        } else {
-            if (rhsp) rhsp->deleteTree();
-            lhsp->deleteTree();
+        if (!reused) emitInitialValue(m_pkgp, signal.varp, type, decl.init.get());
+    }
+    if (!m_pkgp) return;
+    emitDefaultValues(m_pkgp);
+    for (AstNode* stmtp = m_pkgp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+        AstInitialStatic* const initp = VN_CAST(stmtp, InitialStatic);
+        AstAssign* const assignp = initp ? VN_CAST(initp->stmtsp(), Assign) : nullptr;
+        if (!assignp || assignp->nextp() || !VN_IS(assignp->lhsp(), VarRef)) continue;
+        if (!VN_IS(assignp->rhsp(), Const)) {
+            AstConst* const foldedp = foldStatic(assignp->rhsp());
+            if (!foldedp) continue;
+            AstNodeExpr* const oldp = assignp->rhsp();
+            oldp->replaceWith(foldedp);
+            VL_DO_DANGLING(oldp->deleteTree(), oldp);
         }
+        m_designp->packageSignalValues[VN_AS(assignp->lhsp(), VarRef)->varp()]
+            = VN_AS(assignp->rhsp(), Const);
     }
 }
 
@@ -826,20 +828,7 @@ void Lowering::emitEntityDecls(const EntityUnit& entity, const Architecture& arc
             if (decl.kind == Decl::SIGNAL && !isResolvedType(type)) {
                 m_designp->unresolvedSignals.insert(varp);
             }
-            if (!decl.init) continue;
-            AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
-            AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);
-            if (!rhsp) {
-                lhsp->deleteTree();
-                continue;
-            }
-            if (!valueConforms(type, *decl.init, "initial value")) {
-                rhsp->deleteTree();
-                lhsp->deleteTree();
-                continue;
-            }
-            rhsp = resizeExpr(rhsp, type, decl.flp);
-            m_modp->addStmtsp(new AstInitialStatic{decl.flp, new AstAssign{decl.flp, lhsp, rhsp}});
+            emitInitialValue(m_modp, varp, type, decl.init.get());
         }
     }
     finishDeferredTypes();
@@ -948,6 +937,11 @@ void Lowering::emitPorts(const EntityUnit& entity, const PortBoundsMap* portBoun
             m_scope[name.first] = VarInfo{varp, type};
             m_designp->portTypes[varp] = std::make_shared<VType>(type);
             if (!isResolvedType(type)) m_designp->unresolvedSignals.insert(varp);
+            if (port.dir == PortMode::OUT) {
+                AstNodeStmt* const initp
+                    = port.init ? makeInitialAssign(varp, type, *port.init) : nullptr;
+                if (initp || !port.init) m_defaultObjects.push_back({varp, type, initp});
+            }
         }
     }
 }
@@ -997,6 +991,7 @@ void Lowering::emitViewPort(const EntityUnit& entity, const PortDecl& port, int&
         traceDeclared(recp);
         m_modp->addStmtsp(recp);
         m_scope[name.first] = VarInfo{recp, objType};
+        emitInitialValue(m_modp, recp, objType, nullptr);
         for (const ViewInfo::Leaf& leaf : view.leaves) {
             const std::string portName = viewLeafName(name.first, leaf);
             AstVar* const varp = new AstVar{flp, VVarType::PORT, portName, leaf.dtp};
@@ -1291,22 +1286,7 @@ void Lowering::emitArchitectureDecls(const Architecture& arch) {
             if (decl.kind == Decl::SIGNAL && !isResolvedType(type)) {
                 m_designp->unresolvedSignals.insert(varp);
             }
-            if (decl.init) {
-                AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
-                AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);
-                if (!rhsp) {
-                    lhsp->deleteTree();
-                    continue;
-                }
-                if (!valueConforms(type, *decl.init, "initial value")) {
-                    rhsp->deleteTree();
-                    lhsp->deleteTree();
-                    continue;
-                }
-                rhsp = resizeExpr(rhsp, type, decl.flp);
-                m_modp->addStmtsp(
-                    new AstInitialStatic{decl.flp, new AstAssign{decl.flp, lhsp, rhsp}});
-            }
+            emitInitialValue(m_modp, varp, type, decl.init.get());
         }
     }
     finishDeferredTypes();
@@ -1378,6 +1358,7 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     }
     m_passive = savedPassive;
     for (const auto& stmtp : arch.stmts) emitConcurrent(*stmtp);
+    emitDefaultValues(m_modp);
     foldInitialReads();
     // Every declaration, also one of a later block or process, is elaborated before the
     // first process runs (IEEE 1076-2008 14.7.5.2)
@@ -2865,20 +2846,7 @@ void Lowering::emitLocalDecls(const std::vector<Decl>& decls, const std::vector<
             m_modp->addStmtsp(varp);
             m_scope[name.first] = VarInfo{varp, type};
             if (decl.kind == Decl::VARIABLE) m_variables.insert(varp);
-            if (!decl.init) continue;
-            AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
-            AstNodeExpr* rhsp = lowerExpr(*decl.init, &type);
-            if (!rhsp) {
-                lhsp->deleteTree();
-                continue;
-            }
-            if (!valueConforms(type, *decl.init, "initial value")) {
-                rhsp->deleteTree();
-                lhsp->deleteTree();
-                continue;
-            }
-            rhsp = resizeExpr(rhsp, type, decl.flp);
-            m_modp->addStmtsp(new AstInitialStatic{decl.flp, new AstAssign{decl.flp, lhsp, rhsp}});
+            emitInitialValue(m_modp, varp, type, decl.init.get());
         }
     }
     finishDeferredTypes();
@@ -3081,7 +3049,10 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         AstNodeStmt* const callp = lowerProcedureCall(*stmt.value, true);
         --m_concurrentProc;
         if (callp) {
-            m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, callp});
+            AstAlways* const alwaysp
+                = new AstAlways{stmt.flp, VAlwaysKwd::CONT_ASSIGN, nullptr, callp};
+            m_modp->addStmtsp(alwaysp);
+            m_concurrentCalls.insert(alwaysp);
         }
         return;
     }

@@ -1726,7 +1726,8 @@ AstNodeExpr* Lowering::inlineBinding(FileLine* flp, const std::string& name, boo
 }
 
 bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, InlineEnv& env,
-                                     AstNodeStmt*& prologsp, bool lvalueFormals, bool concurrent) {
+                                     AstNodeStmt*& prologsp, AstNodeStmt*& epilogsp,
+                                     bool lvalueFormals, bool concurrent) {
     std::vector<std::pair<const FormalDecl*, std::string>> slots;
     for (const FormalDecl& formal : sub.formals)
         for (const auto& name : formal.names) slots.emplace_back(&formal, name.first);
@@ -1846,17 +1847,32 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             // Reading an out signal formal before return would see the actual's old value
             binding.readable = false;
         }
-        // An out variable is a copy that starts at its default value. A signal formal is
-        // the actual itself, so the elements the body leaves alone keep their values
-        // (IEEE 1076-2008 4.2.2.3). A concurrent call's body drives the actual with
-        // continuous assignments, so a prologue would add a second driver.
+        // An out variable is a copy that starts at its default value (IEEE 1076-2008 4.2.2.2),
+        // as the body may read the actual through another name. A signal formal is the actual
+        // itself, so the elements the body leaves alone keep their values (4.2.2.3). A
+        // concurrent call's body drives the actual with continuous assignments, so a prologue
+        // would add a second driver.
         if (asLvalue && formalp->mode == PortMode::OUT && !concurrent
             && formalp->cls != FormalDecl::SIGNAL) {
             FileLine* const pflp = formalp->flp;
-            AstNodeExpr* const defp = resizeExpr(makeIntConst(pflp, 0), binding.type, pflp);
-            AstNodeStmt* const initp = new AstAssign{pflp, actualp->cloneTree(false), defp};
-            prologsp
-                = prologsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(prologsp, initp) : initp;
+            AstVar* const copyp = newInternalVar(
+                pflp, "__Vproc_" + std::to_string(++m_procVarSeq) + "__" + formalName,
+                actualp->dtypep());
+            m_modp->addStmtsp(copyp);
+            // An array or record may be passed by reference instead, and both GHDL and NVC do:
+            // the elements the body leaves alone keep the actual's values
+            AstNodeExpr* defp = nullptr;
+            if (binding.type.isVector() || binding.type.kind == VType::RECORD) {
+                defp = actualp->cloneTree(false);
+                defp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
+            } else {
+                defp = resizeExpr(makeDefaultValue(pflp, binding.type), binding.type, pflp);
+            }
+            prologsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                prologsp, new AstAssign{pflp, new AstVarRef{pflp, copyp, VAccess::WRITE}, defp});
+            epilogsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                epilogsp, new AstAssign{pflp, actualp, new AstVarRef{pflp, copyp, VAccess::READ}});
+            binding.exprp = new AstVarRef{pflp, copyp, VAccess::WRITE};
         }
         env[formalName] = std::move(binding);
     }
@@ -2332,7 +2348,7 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
                 "textio object in a subprogram whose file is not opened in its declaration");
             return false;
         } else if (resolved) {
-            initp = makeVectorConst(decl.flp, declType, 0);
+            initp = makeDefaultValue(decl.flp, declType);
         }
         if (!initp) return false;
         // An element write rebuilds an array local's whole value, and each read of the
@@ -2565,11 +2581,13 @@ AstNodeExpr* Lowering::lowerFunctionCall(const Expr& call, const VType* contextp
     if (readsFile(*subp)) return evalFileInit(*subp, call);
     m_funcWriteCost = 0;  // This call's own fold budget
     InlineEnv env;
-    AstNodeStmt* unusedPrologsp = nullptr;  // A function has no out mode formal
+    // A function has no out mode formal
+    AstNodeStmt* unusedPrologsp = nullptr;
+    AstNodeStmt* unusedEpilogsp = nullptr;
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;
     captureBaseFor(*refp, base, env);
-    if (!bindSubprogramFormals(call, *subp, env, unusedPrologsp, false, false)) {
+    if (!bindSubprogramFormals(call, *subp, env, unusedPrologsp, unusedEpilogsp, false, false)) {
         deleteInlineEnv(env);
         return nullptr;
     }
@@ -3111,8 +3129,11 @@ bool Lowering::evalProcedureCall(const Stmt& stmt, int depth) {
     }
     InlineEnv& callerEnv = activeEnv();
     InlineEnv env = cloneInlineEnv(callerEnv);
-    AstNodeStmt* unusedPrologsp = nullptr;  // Only in mode formals bind here
-    bool ok = bindSubprogramFormals(*stmt.value, *subp, env, unusedPrologsp, false, false);
+    // Only in mode formals bind here
+    AstNodeStmt* unusedPrologsp = nullptr;
+    AstNodeStmt* unusedEpilogsp = nullptr;
+    bool ok = bindSubprogramFormals(*stmt.value, *subp, env, unusedPrologsp, unusedEpilogsp, false,
+                                    false);
     const ScopeSave outer = saveScope();
     InlineEnv* const savedInlinep = m_inlinep;
     m_inlineFrames.push_back(InlineFrame{subp, outer, ScopeSave{}, &env});
@@ -4009,15 +4030,23 @@ AstNodeStmt* Lowering::lowerProcedureCall(const Expr& callExpr, bool concurrent)
     if (m_inlineFrames.empty()) m_execIterations = 0;
     InlineEnv env;
     AstNodeStmt* prologsp = nullptr;  // Out-parameter initializations
+    AstNodeStmt* epilogsp = nullptr;  // Copies of the out parameters to their actuals
     // The captured environment supplies enclosing names; formals bind on top of them
     ScopeSave base;
     captureBaseFor(*refp, base, env);
-    if (!bindSubprogramFormals(callExpr, *subp, env, prologsp, true, concurrent)) {
+    if (!bindSubprogramFormals(callExpr, *subp, env, prologsp, epilogsp, true, concurrent)) {
         deleteInlineEnv(env);
         if (prologsp) prologsp->deleteTree();
+        if (epilogsp) epilogsp->deleteTree();
         return nullptr;
     }
-    return expandSubprogram(callExpr, *subp, env, base, prologsp, nullptr);
+    AstNodeStmt* const bodysp = expandSubprogram(callExpr, *subp, env, base, prologsp, nullptr);
+    if (!epilogsp) return bodysp;
+    if (!bodysp) {
+        epilogsp->deleteTree();
+        return nullptr;
+    }
+    return AstNode::addNext<AstNodeStmt, AstNodeStmt>(bodysp, epilogsp);
 }
 
 //! The package whose scope an inlined body sees. A qualified call names an instance: all
@@ -4155,7 +4184,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
             frameRef.liveScope = saveScope();
             AstNodeExpr* rhsp = nullptr;
             if (decl.init) rhsp = lowerExpr(*decl.init, &ltype);
-            if (!rhsp) rhsp = makeVectorConst(decl.flp, ltype, 0);
+            if (!rhsp) rhsp = makeDefaultValue(decl.flp, ltype);
             AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
             AstNodeStmt* const initp = new AstAssign{decl.flp, lhsp, rhsp};
             initsp = initsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(initsp, initp) : initp;
