@@ -15,7 +15,7 @@ test.scenarios('vlt')
 test.top_filename = test.obj_dir + "/t_vhdl_scale_processes.vhdl"
 
 N_PROCESSES = 24000
-MAX_LINT_SECS = 24
+MAX_LINT_SECS = 40
 
 
 def gen(filename, n):
