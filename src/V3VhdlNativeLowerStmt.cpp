@@ -409,20 +409,12 @@ bool astHasZ(AstNode* nodep) {
     return found;
 }
 
-//! Assign a variable, whose two-state storage reads 'Z' as '0'. V3Tristate would take a
-//! high-impedance constant for a tristate driver and give the variable its value too late.
-AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
-    AstAssign* const assignp = new AstAssign{flp, lhsp, rhsp};
-    rhsp->foreach([=](AstConst* constp) {
-        // A 'Z' compared with is not a value to store
-        for (AstNode* nodep = constp; nodep != assignp; nodep = nodep->backp()) {
-            if (VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) return;
-        }
-        for (int bit = 0; bit < constp->width(); ++bit) {
-            if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, '0');
-        }
+//! Assign a variable, which unlike a signal is no tristate driver (see HighZVariables)
+AstAssign* Lowering::newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
+    lhsp->foreach([this](const AstVarRef* refp) {
+        if (refp->access().isWriteOrRW()) m_designp->variableps.insert(refp->varp());
     });
-    return assignp;
+    return new AstAssign{flp, lhsp, rhsp};
 }
 
 bool Lowering::choiceListWide(const std::vector<ExprP>& choices) {
@@ -668,6 +660,7 @@ void checkDrivers(AstNetlist* rootp, const Design& design) {
 //! operator or a comparison never gives one.
 static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstVar*>& signalps) {
     if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().hasZ();
+    if (VN_IS(nodep, BufIf1)) return true;
     if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) return signalps.count(refp->varp());
     if (VN_IS(nodep, ParseRef)) {
         // An external name is not linked yet, so any signal of that name counts
@@ -690,31 +683,15 @@ static bool mayBeHighZ(const AstNode* nodep, const std::unordered_set<const AstV
     return false;
 }
 
-//! Fold the comparisons with a 'Z' constant whose other operand is never 'Z'. V3Tristate
-//! compares the output enable of a signal, which is only driven for one that has a tristate
-//! driver; any other signal, variable or value would read as 'Z' whenever it is 0.
-void foldHighZCompares(AstNetlist* rootp) {
-    std::unordered_set<const AstVar*> signalps;  // Signals that may be 'Z'
+//! Add to the signals that may be 'Z' the ones a 'Z' is assigned to, and what is assigned from
+//! or connected to them
+static void addHighZSignals(AstNetlist* rootp, std::unordered_set<const AstVar*>& signalps) {
     std::vector<AstPin*> pinps;
     std::vector<AstNodeAssign*> assignps;
-    std::set<std::string> unlinked;  // Entities that a SystemVerilog module instantiates
-    rootp->foreach([&](AstCell* cellp) {
-        for (AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
-            if (!pinp->modVarp()) {
-                unlinked.insert(cellp->modName());
-            } else if (pinp->exprp()) {
-                pinps.push_back(pinp);
-            }
-        }
+    rootp->foreach([&](AstPin* pinp) {
+        if (pinp->modVarp() && pinp->exprp()) pinps.push_back(pinp);
     });
     rootp->foreach([&](AstNodeAssign* assignp) { assignps.push_back(assignp); });
-    for (AstNodeModule* const modp : rootp->modulespList()) {
-        if (!unlinked.count(modp->name())) continue;
-        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
-            const AstVar* const varp = VN_CAST(nodep, Var);
-            if (varp && varp->isIO()) signalps.insert(varp);
-        }
-    }
     const auto addWrites = [&](AstNode* nodep) {
         nodep->foreach([&](const AstVarRef* refp) {
             if (refp->access().isWriteOrRW()) signalps.insert(refp->varp());
@@ -734,6 +711,27 @@ void foldHighZCompares(AstNetlist* rootp) {
             }
         }
     }
+}
+
+//! Fold the comparisons with a 'Z' constant whose other operand is never 'Z'. V3Tristate
+//! compares the output enable of a signal, which is only driven for one that has a tristate
+//! driver; any other signal, variable or value would read as 'Z' whenever it is 0.
+void foldHighZCompares(AstNetlist* rootp) {
+    std::set<std::string> unlinked;  // Entities that a SystemVerilog module instantiates
+    rootp->foreach([&](const AstCell* cellp) {
+        for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            if (!pinp->modVarp()) unlinked.insert(cellp->modName());
+        }
+    });
+    std::unordered_set<const AstVar*> signalps;
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        if (!unlinked.count(modp->name())) continue;
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            const AstVar* const varp = VN_CAST(nodep, Var);
+            if (varp && varp->isIO()) signalps.insert(varp);
+        }
+    }
+    addHighZSignals(rootp, signalps);
     std::vector<AstNodeBiop*> comparisonps;
     rootp->foreach([&](AstNodeBiop* nodep) {
         // SystemVerilog has no data types yet
@@ -755,6 +753,262 @@ void foldHighZCompares(AstNetlist* rootp) {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         }
         if (constp) VL_DO_DANGLING(constp->deleteTree(), constp);
+    }
+}
+
+//######################################################################
+// Tristate drivers of processes
+
+namespace {
+
+//! V3Tristate gives an output enable to each statement that assigns a 'Z' to a signal. A
+//! variable has no driver, so it stores '0' for 'Z'. Where its value reaches a signal or a
+//! comparison with 'Z', a mask variable records which bits are 'Z'. The mask is assigned along
+//! with the variable, and is the inverse of the output enable of the signal.
+class HighZVariables final {
+    // STATE
+    AstNetlist* const m_rootp;  // The design
+    const Design& m_design;  // Tells variables from signals
+    std::vector<AstAssign*> m_variableAssigns;  // Assignments of variables
+    std::vector<AstNodeAssign*> m_signalAssigns;  // Assignments of signals
+    std::unordered_set<const AstVar*> m_highZps;  // Variables that may hold 'Z'
+    std::unordered_map<const AstVar*, AstVar*> m_maskps;  // Mask of each variable that has one
+
+    // METHODS
+    static AstVar* targetp(const AstNodeAssign* assignp) {
+        const AstNode* nodep = assignp->lhsp();
+        while (const AstSel* const selp = VN_CAST(nodep, Sel)) nodep = selp->fromp();
+        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+        return refp ? refp->varp() : nullptr;
+    }
+    static AstConst* newBits(AstNodeExpr* nodep, bool highZ) {
+        const AstConst* const constp = VN_CAST(nodep, Const);
+        V3Number num{nodep, nodep->width(), 0};
+        for (int bit = 0; highZ && constp && bit < nodep->width(); ++bit) {
+            if (constp->num().bitIsZ(bit)) num.setBit(bit, 1);
+        }
+        return new AstConst{nodep->fileline(), num};
+    }
+    //! Which bits of a value are 'Z'. Only an operation that selects, joins or moves bits
+    //! passes them on.
+    AstNodeExpr* newMask(AstNodeExpr* nodep) const {
+        FileLine* const flp = nodep->fileline();
+        AstNodeExpr* maskp = nullptr;
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            const auto it = m_maskps.find(refp->varp());
+            if (it != m_maskps.end()) maskp = new AstVarRef{flp, it->second, VAccess::READ};
+        } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+            maskp = new AstSel{flp, newMask(selp->fromp()), selp->lsbp()->cloneTree(false),
+                               selp->widthConst()};
+        } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            maskp = new AstCond{flp, condp->condp()->cloneTree(false), newMask(condp->thenp()),
+                                newMask(condp->elsep())};
+        } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            maskp = new AstConcat{flp, newMask(concatp->lhsp()), newMask(concatp->rhsp())};
+        } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            maskp = new AstReplicate{flp, newMask(repp->srcp()), repp->countp()->cloneTree(false)};
+        } else if (VN_IS(nodep, Extend) || VN_IS(nodep, ExtendS) || VN_IS(nodep, Signed)
+                   || VN_IS(nodep, Unsigned)) {
+            maskp = nodep->cloneTree(false);
+            AstNodeUniop* const unaryp = VN_AS(maskp, NodeUniop);
+            unaryp->lhsp()->unlinkFrBack()->deleteTree();
+            unaryp->lhsp(newMask(VN_AS(nodep, NodeUniop)->lhsp()));
+        } else if (VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)) {
+            maskp = nodep->cloneTree(false);
+            AstNodeBiop* const shiftp = VN_AS(maskp, NodeBiop);
+            shiftp->lhsp()->unlinkFrBack()->deleteTree();
+            shiftp->lhsp(newMask(VN_AS(nodep, NodeBiop)->lhsp()));
+        }
+        if (!maskp) maskp = newBits(nodep, true);
+        maskp->dtypeFrom(nodep);
+        return maskp;
+    }
+    //! Make each 'Z' of a value '0', except one that the value compares with
+    static void clearHighZ(AstNodeExpr* exprp) {
+        if (VN_IS(exprp, EqCase) || VN_IS(exprp, NeqCase)) return;
+        if (AstConst* const constp = VN_CAST(exprp, Const)) {
+            for (int bit = 0; bit < constp->width(); ++bit) {
+                if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, '0');
+            }
+        }
+        for (AstNode* const operandp :
+             {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
+            if (AstNodeExpr* const nodep = VN_CAST(operandp, NodeExpr)) clearHighZ(nodep);
+        }
+    }
+    //! Give a mask to the variables whose 'Z' this value may pass on
+    void addMasks(const AstNodeExpr* exprp) {
+        if (!mayBeHighZ(exprp, m_highZps)) return;
+        exprp->foreach([&](const AstVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (!m_highZps.count(varp) || m_maskps.count(varp)) return;
+            FileLine* const flp = varp->fileline();
+            AstVar* const maskp
+                = new AstVar{flp, VVarType::VAR, "__Vhighz_" + varp->name(), varp->dtypep()};
+            AstVarRef* const lhsp = new AstVarRef{flp, maskp, VAccess::WRITE};
+            AstConst* const zerop = newBits(lhsp, false);
+            zerop->dtypeFrom(lhsp);
+            varp->addNextHere(new AstInitialStatic{flp, new AstAssign{flp, lhsp, zerop}});
+            varp->addNextHere(maskp);
+            m_maskps.emplace(varp, maskp);
+        });
+    }
+    bool readsMask(const AstNodeExpr* exprp) const {
+        return exprp->exists(
+            [&](const AstVarRef* refp) { return m_maskps.count(refp->varp()) != 0; });
+    }
+
+    void collect() {
+        m_rootp->foreach([&](AstNodeAssign* assignp) {
+            AstAssign* const variablep = VN_CAST(assignp, Assign);
+            if (variablep && m_design.variableps.count(targetp(assignp))) {
+                m_variableAssigns.push_back(variablep);
+            } else {
+                m_signalAssigns.push_back(assignp);
+            }
+        });
+        for (std::size_t before = SIZE_MAX; before != m_highZps.size();) {
+            before = m_highZps.size();
+            for (const AstAssign* const assignp : m_variableAssigns) {
+                if (mayBeHighZ(assignp->rhsp(), m_highZps)) m_highZps.insert(targetp(assignp));
+            }
+        }
+    }
+    void lowerVariables() {
+        // What a time-zero run or an initial value drives is a second driver, which a release
+        // would leave alone on the signal. Such a signal stays driven with '0'.
+        std::unordered_set<const AstVar*> presetps;
+        std::unordered_set<const AstNode*> replacedps;  // See replaceTimeZeroRuns
+        for (const auto& entry : m_design.levelProcesses) replacedps.insert(entry.second);
+        m_rootp->foreach([&](AstInitialStatic* initialp) {
+            if (replacedps.count(initialp)) return;
+            initialp->foreach([&](const AstNodeAssign* assignp) {
+                if (!mayBeHighZ(assignp->rhsp(), {})) presetps.insert(targetp(assignp));
+            });
+        });
+        std::vector<AstNodeAssign*> driverps;
+        for (AstNodeAssign* const assignp : m_signalAssigns) {
+            const AstVar* const varp = targetp(assignp);
+            if (varp && !presetps.count(varp)) driverps.push_back(assignp);
+        }
+        // Only the variables that matter get a mask
+        for (const AstNodeAssign* const assignp : driverps) addMasks(assignp->rhsp());
+        std::vector<AstNodeBiop*> compareps;  // An inner one after the outer one
+        m_rootp->foreach([&](AstNodeBiop* nodep) {
+            // SystemVerilog has no data types yet
+            if (!(VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) || !nodep->dtypep()) return;
+            if (astHasZ(nodep->lhsp()) != astHasZ(nodep->rhsp())) {
+                addMasks(nodep->lhsp());
+                addMasks(nodep->rhsp());
+            } else if (!nodep->forall([&](const AstVarRef* refp) {
+                           return m_design.variableps.count(refp->varp()) != 0;
+                       })) {
+                return;  // Whether the signal is 'Z' has no mask to compare with
+            }
+            compareps.push_back(nodep);
+        });
+        for (std::size_t before = SIZE_MAX; before != m_maskps.size();) {
+            before = m_maskps.size();
+            for (const AstAssign* const assignp : m_variableAssigns) {
+                if (m_maskps.count(targetp(assignp))) addMasks(assignp->rhsp());
+            }
+            for (const AstNodeBiop* const nodep : compareps) {
+                if (!readsMask(nodep)) continue;
+                addMasks(nodep->lhsp());
+                addMasks(nodep->rhsp());
+            }
+        }
+
+        // The conditions of a mask are copies, so what they compare is lowered first
+        for (auto it = compareps.rbegin(); it != compareps.rend(); ++it) {
+            if (!readsMask(*it)) continue;
+            for (AstNodeExpr* const sidep : {(*it)->lhsp(), (*it)->rhsp()}) {
+                AstNodeExpr* const maskp = newMask(sidep);
+                clearHighZ(sidep);
+                VNRelinker relinker;
+                sidep->unlinkFrBack(&relinker);
+                AstNodeExpr* const bothp = new AstConcat{sidep->fileline(), maskp, sidep};
+                bothp->dtypeSetLogicUnsized(2 * sidep->width(), 2 * sidep->width(),
+                                            VSigning::UNSIGNED);
+                relinker.relink(bothp);
+            }
+        }
+        for (AstAssign* const assignp : m_variableAssigns) {
+            const auto it = m_maskps.find(targetp(assignp));
+            if (it == m_maskps.end()) continue;
+            AstNodeExpr* const lhsp = assignp->lhsp()->cloneTree(false);
+            lhsp->foreach([&](AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) refp->varp(it->second);
+            });
+            // Before the variable changes, as the mask may depend on its value
+            assignp->addHereThisAsNext(
+                new AstAssign{assignp->fileline(), lhsp, newMask(assignp->rhsp())});
+        }
+        for (AstNodeAssign* const assignp : driverps) {
+            AstNodeExpr* const valuep = assignp->rhsp();
+            if (!mayBeHighZ(valuep, m_highZps) || !readsMask(valuep)) continue;
+            FileLine* const flp = valuep->fileline();
+            AstNodeExpr* const enablep = new AstNot{flp, newMask(valuep)};
+            enablep->dtypeFrom(valuep);
+            clearHighZ(valuep);
+            valuep->unlinkFrBack();
+            assignp->rhsp(new AstBufIf1{flp, enablep, valuep});
+        }
+    }
+
+public:
+    // CONSTRUCTORS
+    HighZVariables(AstNetlist* rootp, const Design& design)
+        : m_rootp{rootp}
+        , m_design{design} {
+        collect();
+        if (!m_highZps.empty()) lowerVariables();
+        for (const AstAssign* const assignp : m_variableAssigns) clearHighZ(assignp->rhsp());
+    }
+    ~HighZVariables() = default;
+};
+
+}  // namespace
+
+void lowerHighZVariables(AstNetlist* rootp, const Design& design) {
+    HighZVariables{rootp, design};
+}
+
+//! The time-zero run of a process is a statement of its own, so on a signal that may be 'Z' it
+//! would be a driver that never changes again. Such a process with a sensitivity list runs at
+//! time zero on the event of a start signal instead.
+void replaceTimeZeroRuns(AstNetlist* rootp, const Design& design) {
+    std::unordered_set<const AstVar*> signalps;
+    addHighZSignals(rootp, signalps);
+    if (signalps.empty()) return;
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        AstVar* startp = nullptr;
+        for (AstNode* nodep = modp->stmtsp(); nodep; nodep = nodep->nextp()) {
+            const auto it = design.levelProcesses.find(nodep);
+            if (it == design.levelProcesses.end()) continue;
+            AstAlways* const alwaysp = VN_AS(nodep, Always);
+            // One that was made combinational has no time-zero run
+            if (!alwaysp->sentreep() || !alwaysp->exists([&](const AstVarRef* refp) {
+                    return refp->access().isWriteOrRW() && signalps.count(refp->varp());
+                })) {
+                continue;
+            }
+            FileLine* const flp = alwaysp->fileline();
+            if (!startp) {
+                startp = new AstVar{flp, VVarType::VAR, "__Vstart",
+                                    alwaysp->findBasicDType(VBasicDTypeKwd::LOGIC)};
+                const auto newAssign = [=](bool value) {
+                    return new AstAssign{flp, new AstVarRef{flp, startp, VAccess::WRITE},
+                                         new AstConst{flp, AstConst::BitTrue{}, value}};
+                };
+                modp->addStmtsp(startp);
+                modp->addStmtsp(new AstInitialStatic{flp, newAssign(false)});
+                modp->addStmtsp(new AstInitial{flp, newAssign(true)});
+            }
+            alwaysp->sentreep()->addSensesp(new AstSenItem{
+                flp, VEdgeType::ET_CHANGED, new AstVarRef{flp, startp, VAccess::READ}});
+            it->second->unlinkFrBack()->deleteTree();
+        }
     }
 }
 

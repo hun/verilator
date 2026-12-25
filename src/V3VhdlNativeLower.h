@@ -137,6 +137,8 @@ struct Design final {
     // The always of each process with a sensitivity list that tests no edge or event -> its
     // time-zero run
     std::unordered_map<const AstNode*, AstInitialStatic*> levelProcesses;
+    // Targets of variable assignments, which are no drivers as those of a signal are
+    std::unordered_set<const AstVar*> variableps;
     int specSeq = 0;  // Disambiguates the specialized module names
     // Specializations of one entity active on the lowering stack, by folded entity name
     std::unordered_map<std::string, int> specActive;
@@ -180,6 +182,12 @@ void normalizeBitSelects(AstNetlist* rootp) VL_MT_DISABLED;
 
 //! Report every unresolved signal that more than one emitted statement drives
 void checkDrivers(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Let a variable pass on a 'Z' to a signal
+void lowerHighZVariables(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
+
+//! Make each process that drives a signal that may be 'Z' a single driver
+void replaceTimeZeroRuns(AstNetlist* rootp, const Design& design) VL_MT_DISABLED;
 
 //! Decide each comparison with 'Z' of a value that is never 'Z'
 void foldHighZCompares(AstNetlist* rootp) VL_MT_DISABLED;

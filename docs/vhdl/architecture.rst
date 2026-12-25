@@ -300,6 +300,19 @@ unit is lowered, ``foldHighZCompares`` finds the signals that may be ``'Z'``: th
 ``'Z'`` constant is assigned to, and what is assigned from or connected to them. A
 comparison of anything else with a ``'Z'`` constant folds to false.
 
+**Tristate drivers.** ``V3Tristate`` gives every statement that assigns a ``'Z'`` to a
+signal an output enable. Two steps make that fit VHDL processes, and neither touches a
+design without such a statement:
+
+- A variable stores 0 for ``'Z'``. ``lowerHighZVariables`` follows the ``'Z'`` constants
+  through the variables; one whose value reaches a signal or a comparison with ``'Z'`` gets
+  a mask variable, assigned along with it, that tells which bits are ``'Z'``. The signal
+  assignment becomes an ``AstBufIf1`` enabled by the inverse of the mask.
+- The time-zero run of a process would be a second driver that never changes again.
+  ``replaceTimeZeroRuns`` removes it from a process with a sensitivity list that drives a
+  signal that may be ``'Z'``, and adds a start signal to the list, which has its only event
+  at time zero.
+
 **Driver count.** Once every statement has been emitted, ``checkDrivers`` walks
 the module and counts, per bit position, which statement drives each bit of a
 signal whose type has no resolution function: two statements on the same bit are

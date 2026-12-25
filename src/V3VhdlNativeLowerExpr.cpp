@@ -2705,6 +2705,16 @@ AstNodeExpr* Lowering::makeReduction(FileLine* flp, AstNodeExpr* operandp, const
     return resultp;
 }
 
+//! A value whose 'Z' a conversion replaces, by an operation that never gives one
+static AstNodeExpr* withoutHighZ(AstNodeExpr* valuep) {
+    if (VN_IS(valuep, Const) && !astHasZ(valuep)) return valuep;
+    AstConst* const zerop = new AstConst{valuep->fileline(), V3Number{valuep, valuep->width(), 0}};
+    zerop->dtypeFrom(valuep);
+    AstNodeExpr* const orp = new AstOr{valuep->fileline(), valuep, zerop};
+    orp->dtypeFrom(valuep);
+    return orp;
+}
+
 AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
     FileLine* const flp = expr.flp;
     const std::string& fn = expr.a->text;
@@ -2720,7 +2730,8 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
             unsupportedError(flp, "function '" + fn + "' without one argument");
             return nullptr;
         }
-        return lowerExpr(*argsp[0], nullptr);
+        AstNodeExpr* const valuep = lowerExpr(*argsp[0], nullptr);
+        return valuep && fn != "to_x01z" ? withoutHighZ(valuep) : valuep;
     }
     if (fn == "std_match") return lowerIntrinsicStdMatch(flp, argsp);
     if (argsp.empty()) {
@@ -2792,6 +2803,7 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
     if (fn == "conv_integer" || fn == "to_stdulogic" || fn == "to_bit") {
         AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
         if (!valuep) return nullptr;
+        if (fn == "to_bit") valuep = withoutHighZ(valuep);
         if (fn == "conv_integer") return resizeExpr(valuep, intType(flp), flp);
         // A scalar cast keeps the value and only changes the element type
         const VType valueType = typeOfDType(valuep->dtypep());
@@ -2821,6 +2833,7 @@ AstNodeExpr* Lowering::lowerIntrinsic(const Expr& expr) {
         }
         AstNodeExpr* valuep = lowerExpr(*argsp[0], nullptr);
         if (!valuep) return nullptr;
+        if (!toLogic) valuep = withoutHighZ(valuep);
         const VType valueType = typeOfDType(valuep->dtypep());
         const VType target = vectorType(flp, toLogic ? VBasicDTypeKwd::LOGIC : VBasicDTypeKwd::BIT,
                                         VSigning::NOSIGN, valueType.width);

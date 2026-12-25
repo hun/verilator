@@ -3443,11 +3443,11 @@ void Lowering::emitDelayedConditional(const Concurrent& stmt, const VType& ltype
             AstNodeExpr* const samep
                 = ltype.kind == VType::REAL
                       ? static_cast<AstNodeExpr*>(new AstEqD{flp, read(valuep), read(nextp)})
-                      : new AstEq{flp, read(valuep), read(nextp)};
+                      : new AstEqCase{flp, read(valuep), read(nextp)};
             AstNodeExpr* const soonerp = bit(new AstLte{flp, read(duep), atp->cloneTree(false)});
             AstNodeExpr* const keepp
                 = bit(new AstAnd{flp, read(pendingp), bit(new AstAnd{flp, bit(samep), soonerp})});
-            AstNodeStmt* schedulep = new AstAssign{flp, write(valuep), read(nextp)};
+            AstNodeStmt* schedulep = newVariableAssign(flp, write(valuep), read(nextp));
             add(schedulep, new AstAssign{flp, write(duep), atp});
             add(schedulep, new AstAssign{flp, write(pendingp), bitConst(flp, '1')});
             AstNodeExpr* const incp = new AstAdd{flp, read(seqp), makeIntConst(flp, 1)};

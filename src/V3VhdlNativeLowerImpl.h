@@ -1711,6 +1711,7 @@ class Lowering final {
                || name == "positive" || name == "time";
     }
 
+    AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerCharLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
@@ -2463,7 +2464,6 @@ std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(AstNode* nodep);
 bool hasMetavalues(const VType& type);
 void errorCaseCoverage(FileLine* flp);
-AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);
 bool readsFile(const SubprogramDecl& subp);

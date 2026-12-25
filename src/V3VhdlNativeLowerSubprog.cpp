@@ -1996,9 +1996,11 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
                 defp = resizeExpr(makeDefaultValue(pflp, binding.type), binding.type, pflp);
             }
             prologsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                prologsp, new AstAssign{pflp, new AstVarRef{pflp, copyp, VAccess::WRITE}, defp});
+                prologsp,
+                newVariableAssign(pflp, new AstVarRef{pflp, copyp, VAccess::WRITE}, defp));
             epilogsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
-                epilogsp, new AstAssign{pflp, actualp, new AstVarRef{pflp, copyp, VAccess::READ}});
+                epilogsp,
+                newVariableAssign(pflp, actualp, new AstVarRef{pflp, copyp, VAccess::READ}));
             binding.exprp = new AstVarRef{pflp, copyp, VAccess::WRITE};
         }
         bindName(env, formalName, std::move(binding));

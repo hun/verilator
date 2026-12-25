@@ -572,6 +572,7 @@ class CombBodyVisitor final : public VNVisitorConst {
     void visit(AstConst* nodep) override {
         if (nodep->num().hasZ()) m_pure = false;  // Tristate driver
     }
+    void visit(AstBufIf1*) override { m_pure = false; }  // Tristate driver
     void visit(AstNode* nodep) override {
         // The signal an external name denotes is not known yet
         if (!nodep->isPure() || !nodep->isPredictOptimizable() || VN_IS(nodep, ParseRef)) {

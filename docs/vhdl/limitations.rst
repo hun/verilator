@@ -138,25 +138,26 @@ preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
 where VHDL produces ``'X'``.
 
-A variable holds ``'Z'`` as 0, as does the result of a function that is not folded. A
-signal assigned from one is therefore driven to 0 rather than released, so a process or
-a function that shares a bus has to assign the ``'Z'`` to the signal itself. The same
-holds for a ``'Z'`` in a conditional assignment with an ``after`` clause.
+A variable or a function result that is ``'Z'`` releases the signal it is assigned to, bit
+by bit, and compares with a ``'Z'`` literal as in VHDL. Its ``'Z'`` is lost, and the signal
+driven to 0, when the signal also has an initial value other than ``'Z'`` or a clocked
+process assigns it in an asynchronous reset, and when the value is rotated. ``to_string``,
+``'image`` and ``write`` print such a value as ``0``.
 
 A comparison with ``'Z'`` is exact for a signal that a driver releases, directly or through
-the ports it is connected to, and false for everything that is never ``'Z'``. It is also
-false for a variable to which ``'Z'`` was assigned and for a function result. A signal or
+the ports it is connected to, and false for everything that is never ``'Z'``. A signal or
 variable assigned from a released signal holds 0 for ``'Z'``, so it compares equal to
-``'Z'`` whenever it is 0. Inside an entity an ``inout`` port that something outside releases
+``'Z'`` whenever it is 0, or never if it is a variable that is also assigned a ``'Z'``
+literal. Inside an entity an ``inout`` port that something outside releases
 compares by what the entity itself drives, and an ``in`` port whose actual may be ``'Z'``
 cannot be compared with ``'Z'``. A released signal reads as ``'0'``, so ``s = '0'`` is true
 of it too.
 
-A signal driven with ``'Z'`` by a process or a waveform keeps what is assigned to it at
-time zero as one more driver: an initial value of ``'1'``, or a ``'1'`` that the process
-drives in its run at time zero, is never released, and the signal stays at 1. A concurrent
-assignment such as ``s <= d when en = '1' else 'Z';`` does not have this problem when
-the signal has no initial value.
+A signal driven with ``'Z'`` keeps an initial value as one more driver, so one of ``'1'`` is
+never released. So does the value that a clocked process gives it at time zero, as in an
+asynchronous reset, or a process gives it before its only ``wait``. A process with a
+sensitivity list that drives such a signal runs once for its start and the events of the
+first delta cycle together, which a report or a counter in it can show.
 
 An integer, enumeration or real object with no initializer starts at ``T'left`` (IEEE
 1076-2008 6.4.2.3 and 6.4.2.4): ``integer`` at -2147483648, ``integer range 3 to 9`` at 3. The
