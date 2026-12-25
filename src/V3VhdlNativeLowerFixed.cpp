@@ -322,34 +322,114 @@ bool Lowering::isFixedFunction(const std::string& name) const {
                || name == "to_integer");
 }
 
-//! A real value on the grid of a fixed-point type, rounded to nearest (or down) and saturated
+bool Lowering::isRealOperand(const Expr& expr) const {
+    VType type;
+    if (actualType(expr, type)) return type.kind == VType::REAL;
+    // A fixed-point call with real arguments has no type here, and does not fold
+    double value = 0;
+    return mentionsReal(expr) && evalReal(expr, value);
+}
+
+//! A static real converted as to_ufixed and to_sfixed do it (fixed_generic_pkg-body): the
+//! magnitude truncated onto `guard` bits below the result, negated, then rounded by resize
 AstNodeExpr* Lowering::fixedConstFromReal(FileLine* flp, double real, const VType& type,
-                                          bool saturate, bool round) {
-    const long double scaled = std::ldexp(static_cast<long double>(real), -type.right);
-    long double rounded = round ? std::nearbyint(scaled) : std::floor(scaled);
+                                          bool saturate, bool round, int guard) {
     const bool isSigned = type.isSigned();
-    const long double span = std::ldexp(1.0L, type.width - (isSigned ? 1 : 0));
-    if (saturate) { rounded = std::min(std::max(rounded, isSigned ? -span : 0.0L), span - 1); }
-    const int64_t value = static_cast<int64_t>(rounded);
-    V3Number num{flp, type.width, 0u};
-    for (int i = 0; i < type.width; ++i) {
-        if ((value >> std::min(i, 63)) & 1) num.setBit(i, '1');
+    const double limit = std::ldexp(1.0, type.left + (isSigned ? 0 : 1));
+    double magnitude = std::fabs(real);
+    if (!isSigned && real < 0) magnitude = 0;
+    if (saturate && (real >= limit || (isSigned && real < -limit))) {
+        std::string bits(static_cast<size_t>(type.width), isSigned && real < 0 ? '0' : '1');
+        if (isSigned) bits[0] = real < 0 ? '1' : '0';
+        return makeBitsConst(flp, type.dtp, bits);
     }
-    AstConst* const constp = new AstConst{flp, num};
-    constp->dtypep(type.dtp);
+    magnitude = std::fmod(magnitude, std::ldexp(1.0, type.left + 1));
+    const VType wide
+        = fixedType(flp, isSigned, type.left + (isSigned ? 1 : 0), type.right - guard);
+    V3Number num{flp, wide.width, 0u};
+    bool negate = false;  // Two's complement: invert every bit above the lowest set one
+    for (int i = 0; i < wide.width; ++i) {
+        const bool bit = std::fmod(std::floor(std::ldexp(magnitude, -(wide.right + i))), 2.0) != 0;
+        if (bit != negate) num.setBit(i, '1');
+        if (bit && isSigned && real < 0) negate = true;
+    }
+    AstConst* const widep = new AstConst{flp, num};
+    widep->dtypep(wide.dtp);
+    AstNodeExpr* const resizedp
+        = fixedResize(flp, widep, wide, type.left, type.right, saturate, round && guard > 0);
+    AstConst* const constp = foldStatic(resizedp);
+    UASSERT_OBJ(constp, resizedp, "Constant real conversion did not fold");
+    if (constp != resizedp) resizedp->deleteTree();
     return constp;
+}
+
+//! The same conversion of a value only known at run time
+AstNodeExpr* Lowering::fixedFromRealValue(FileLine* flp, AstNodeExpr* realp, const VType& type,
+                                          bool saturate, bool round, int guard) {
+    const bool isSigned = type.isSigned();
+    const VType wide
+        = fixedType(flp, isSigned, type.left + (isSigned ? 1 : 0), type.right - guard);
+    AstNodeDType* const realDtp = findBasic(flp, VBasicDTypeKwd::DOUBLE);
+    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    const auto typed = [](AstNodeExpr* nodep, AstNodeDType* dtp) {
+        nodep->dtypep(dtp);
+        return nodep;
+    };
+    const auto number = [&](double value) {
+        return typed(new AstConst{flp, AstConst::RealDouble{}, value}, realDtp);
+    };
+    // Both are read many times, so hold them where there is a statement to hold them in
+    if (m_materializeLocals) realp = holdInTemp(flp, "real", realp);
+    const auto value = [&]() { return realp->cloneTree(false); };
+    const auto negative = [&]() { return typed(new AstLtD{flp, value(), number(0)}, bitDtp); };
+    AstNodeExpr* const otherp
+        = isSigned ? typed(new AstNegateD{flp, value()}, realDtp) : number(0);
+    AstNodeExpr* magp = typed(new AstCond{flp, negative(), otherp, value()}, realDtp);
+    // Out of range values wrap; saturation replaces them below
+    const double modulus = std::ldexp(1.0, type.left + 1);
+    AstNodeExpr* quotp = typed(new AstDivD{flp, magp->cloneTree(false), number(modulus)}, realDtp);
+    quotp = typed(new AstFloorD{flp, quotp}, realDtp);
+    quotp = typed(new AstMulD{flp, quotp, number(modulus)}, realDtp);
+    magp = typed(new AstSubD{flp, magp, quotp}, realDtp);
+    magp = typed(new AstMulD{flp, magp, number(std::ldexp(1.0, -wide.right))}, realDtp);
+    magp = typed(new AstFloorD{flp, magp}, realDtp);
+    AstNodeExpr* bitsp = typed(new AstRToIRoundS{flp, magp}, wide.dtp);
+    if (isSigned) {
+        AstNodeExpr* const negp = typed(new AstNegate{flp, bitsp->cloneTree(false)}, wide.dtp);
+        bitsp = typed(new AstCond{flp, negative(), negp, bitsp}, wide.dtp);
+    }
+    if (m_materializeLocals) bitsp = holdInTemp(flp, "fixed", bitsp);
+    AstNodeExpr* resultp
+        = fixedResize(flp, bitsp, wide, type.left, type.right, saturate, round && guard > 0);
+    if (saturate) {
+        const double limit = std::ldexp(1.0, type.left + (isSigned ? 0 : 1));
+        AstNodeExpr* outsidep = typed(new AstGteD{flp, value(), number(limit)}, bitDtp);
+        const std::string ones(static_cast<size_t>(type.width - 1), '1');
+        const std::string zeros(static_cast<size_t>(type.width - 1), '0');
+        AstNodeExpr* satp = nullptr;
+        if (isSigned) {
+            AstNodeExpr* const belowp = typed(new AstLtD{flp, value(), number(-limit)}, bitDtp);
+            outsidep = typed(new AstLogOr{flp, outsidep, belowp}, bitDtp);
+            satp = typed(new AstCond{flp, negative(), makeBitsConst(flp, type.dtp, "1" + zeros),
+                                     makeBitsConst(flp, type.dtp, "0" + ones)},
+                         type.dtp);
+        } else {
+            satp = makeBitsConst(flp, type.dtp, "1" + ones);
+        }
+        resultp = typed(new AstCond{flp, outsidep, satp, resultp}, type.dtp);
+    }
+    realp->deleteTree();
+    return m_materializeLocals ? holdInTemp(flp, "converted", resultp) : resultp;
 }
 
 //! `fixed op real` and `real op fixed`: the real takes the other operand's bounds
 AstNodeExpr* Lowering::lowerFixedRealBinary(FileLine* flp, const Expr& expr, bool& handled) {
     handled = false;
     if (!fixedPackageUsed() || !expr.a || !expr.b) return nullptr;
-    const bool realLeft = mentionsReal(*expr.a);
-    if (realLeft == mentionsReal(*expr.b)) return nullptr;
+    const bool realLeft = isRealOperand(*expr.a);
+    if (realLeft == isRealOperand(*expr.b)) return nullptr;
     const Expr& realExpr = realLeft ? *expr.a : *expr.b;
     const Expr& fixedExpr = realLeft ? *expr.b : *expr.a;
-    double real = 0;
-    if (!evalReal(realExpr, real)) return nullptr;
     AstNodeExpr* const fixedp = lowerExpr(fixedExpr, nullptr);
     if (!fixedp) {
         handled = true;
@@ -361,9 +441,20 @@ AstNodeExpr* Lowering::lowerFixedRealBinary(FileLine* flp, const Expr& expr, boo
         return nullptr;
     }
     handled = true;
+    // The real takes the bounds of the fixed-point operand, with the default styles
+    AstNodeExpr* convertedp = nullptr;
+    double real = 0;
+    if (evalReal(realExpr, real)) {
+        convertedp = fixedConstFromReal(flp, real, fixedT, true, true, FIXED_GUARD_BITS);
+    } else if (AstNodeExpr* const realp = lowerExpr(realExpr, nullptr)) {
+        convertedp = fixedFromRealValue(flp, realp, fixedT, true, true, FIXED_GUARD_BITS);
+    } else {
+        fixedp->deleteTree();
+        return nullptr;
+    }
     BinaryOperands ops;
-    ops.lp = realLeft ? fixedConstFromReal(flp, real, fixedT, true, true) : fixedp;
-    ops.rp = realLeft ? fixedp : fixedConstFromReal(flp, real, fixedT, true, true);
+    ops.lp = realLeft ? convertedp : fixedp;
+    ops.rp = realLeft ? fixedp : convertedp;
     ops.lt = fixedT;
     ops.rt = fixedT;
     return lowerFixedBinary(flp, expr, expr.text, ops);
@@ -390,7 +481,15 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr, bool& handled) {
     int64_t second = 0;
     bool haveSize = false;  // A lone integer, or the length of a size_res vector
     bool haveBounds = false;
-    if (positional >= 3 && staticInt(argsp[1], first) && staticInt(argsp[2], second)) {
+    // Named bounds may be written in either order
+    size_t leftAt = 1;
+    size_t rightAt = 2;
+    for (size_t i = 0; i < expr.formalNames.size(); ++i) {
+        if (expr.formalNames[i] == "left_index") leftAt = i;
+        if (expr.formalNames[i] == "right_index") rightAt = i;
+    }
+    if (positional > std::max(leftAt, rightAt) && staticInt(argsp[leftAt], first)
+        && staticInt(argsp[rightAt], second)) {
         haveBounds = true;
     } else if (positional == 2 && fn != "resize" && staticInt(argsp[1], first)) {
         haveSize = true;
@@ -406,19 +505,15 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr, bool& handled) {
     }
     // The argument first: a call that does not take a fixed-point value is another package's
     double real = 0;
-    const bool realArg = (fn == "to_sfixed" || fn == "to_ufixed") && mentionsReal(*argsp[0]);
+    const bool toFixed = fn == "to_sfixed" || fn == "to_ufixed";
+    bool realArg = toFixed && isRealOperand(*argsp[0]);
     AstNodeExpr* valuep = nullptr;
     VType type;
-    if (realArg) {
-        if (!evalReal(*argsp[0], real)) {
-            unsupportedError(flp, "real argument of '" + fn + "' that is not static");
-            return nullptr;
-        }
-    } else {
+    if (!realArg || !evalReal(*argsp[0], real)) {
         valuep = lowerExpr(*argsp[0], nullptr);
         if (!valuep) return nullptr;
         type = typeOfLowered(*argsp[0], valuep);
-        const bool toFixed = fn == "to_sfixed" || fn == "to_ufixed";
+        realArg = toFixed && type.kind == VType::REAL;
         if (!toFixed && !isFixedType(type)) {
             handled = false;  // numeric_std's resize, to_signed, ...
             valuep->deleteTree();
@@ -493,8 +588,24 @@ AstNodeExpr* Lowering::lowerFixedCall(const Expr& expr, bool& handled) {
     if (left < right) return fail(fn + " result has an ascending or null range.");
     const VType resultType = fixedType(flp, toSigned, left, right);
     if (realArg) {
-        return noteFixed(expr, fixedConstFromReal(flp, real, resultType, saturate, round),
-                         resultType);
+        // guard_bits follows the styles: `(arg, size_res, ...)` has it one place earlier
+        int64_t guard = FIXED_GUARD_BITS;
+        const size_t guardAt = haveSize || (argsp.size() > 1 && sizeRes.isVector()) ? 4 : 5;
+        for (size_t i = 0; i < argsp.size(); ++i) {
+            const bool named = i < expr.formalNames.size() && !expr.formalNames[i].empty();
+            if (named ? expr.formalNames[i] != "guard_bits" : i != guardAt) continue;
+            if (!staticInt(argsp[i], guard) || guard < 0) {
+                unsupportedError(flp, "guard_bits that is not a static natural");
+                if (valuep) valuep->deleteTree();
+                return nullptr;
+            }
+        }
+        const int guardBits = static_cast<int>(guard);
+        return noteFixed(
+            expr,
+            valuep ? fixedFromRealValue(flp, valuep, resultType, saturate, round, guardBits)
+                   : fixedConstFromReal(flp, real, resultType, saturate, round, guardBits),
+            resultType);
     }
     if (type.isInt()) {
         return noteFixed(expr,

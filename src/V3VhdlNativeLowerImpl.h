@@ -1497,6 +1497,7 @@ class Lowering final {
         type.kind = VType::ARRAY;
         type.elemp
             = std::make_shared<VType>(vectorType(flp, VBasicDTypeKwd::LOGIC, VSigning::NOSIGN, 8));
+        type.elemp->typeName = "character";
         type.elemWidth = 8;
         type.kwd = VBasicDTypeKwd::LOGIC;
         type.signing = VSigning::NOSIGN;
@@ -1616,8 +1617,13 @@ class Lowering final {
     //! `handled` is false when the call is not a fixed-point one (numeric_std's resize)
     AstNodeExpr* lowerFixedCall(const Expr& expr, bool& handled);
     AstNodeExpr* lowerFixedRealBinary(FileLine* flp, const Expr& expr, bool& handled);
+    static constexpr int FIXED_GUARD_BITS = 3;  // fixed_pkg's fixed_guard_bits
     AstNodeExpr* fixedConstFromReal(FileLine* flp, double real, const VType& type, bool saturate,
-                                    bool round);
+                                    bool round, int guard);
+    AstNodeExpr* fixedFromRealValue(FileLine* flp, AstNodeExpr* realp, const VType& type,
+                                    bool saturate, bool round, int guard);
+    //! Whether an operand is a real, static or not
+    bool isRealOperand(const Expr& expr) const;
     AstNodeExpr* lowerIntrinsicFind(FileLine* flp, const std::string& fn,
                                     const std::vector<ExprP>& argsp);
     AstNodeExpr* lowerIntrinsicMinMax(FileLine* flp, const std::string& fn,

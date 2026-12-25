@@ -29,10 +29,12 @@ assignments, generate statements (``for``, ``if`` and ``case``), static loops, p
 and ``*`` with the package's result bounds, the comparisons, unary ``-`` and ``abs``,
 ``resize`` with saturate or wrap and round or truncate (the package defaults are
 ``fixed_saturate`` and ``fixed_round``), ``to_sfixed``, ``to_ufixed``, ``to_slv``,
-``to_signed``, ``to_unsigned`` and ``to_integer``, and an integer or a real literal beside a
+``to_signed``, ``to_unsigned`` and ``to_integer``, and an integer or a real beside a
 fixed-point operand. Division, ``mod``, ``rem``, shifts, ``to_real`` and arrays of
 fixed-point elements are refused. The results of these operations were compared with
 GHDL on every operand pair of small ranges.
+A real converts as the package body does, with its ``guard_bits`` (static, 3 by default),
+whether it is a constant or a run-time value.
 
 A ``real`` variable, signal or port is a double: ``+``, ``-``, ``*``, ``/``, unary ``-``, the six
 comparisons, and ``real`` of an integer. ``integer`` of a real rounds to the nearest integer,

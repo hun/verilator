@@ -12,7 +12,6 @@ use ieee.fixed_pkg.all;
 entity t is
   port (
     sa : in sfixed(3 downto -2);
-    n : in natural;
     y : out sfixed(6 downto -6);
     r : out sfixed(3 downto -2)
   );
@@ -23,5 +22,4 @@ architecture rtl of t is
 begin
   y <= sa / sa;
   r <= not sa;
-  r <= to_sfixed(1.5 * real(n), 3, -2);
 end architecture;

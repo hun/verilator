@@ -1,0 +1,3 @@
+%Error-UNSUPPORTED: t/t_vhdl_fixed_guard_unsup.vhdl:20:8: Unsupported: VHDL guard_bits that is not a static natural.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

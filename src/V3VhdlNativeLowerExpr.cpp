@@ -700,7 +700,10 @@ AstNodeExpr* Lowering::lowerOthersAssociation(FileLine* flp, const Expr& expr,
     } else if (expr.a->kind == Expr::BITS_LIT && expr.a->bits.size() == 1) {
         bit = expr.a->bits[0];
     }
-    if (bit != 0 && contextp->kind != VType::RECORD) {
+    // A character or enumeration element takes the literal's own value, not a logic bit
+    const VType* const elemp = contextp->elemp.get();
+    const bool ownValue = elemp && (elemp->typeName == "character" || elemp->kind == VType::ENUM);
+    if (bit != 0 && contextp->kind != VType::RECORD && !ownValue) {
         return makeRepeatedConst(flp, *contextp, bit);
     }
     if (contextp->kind == VType::RECORD && !contextp->fields.empty()) {
@@ -1078,9 +1081,17 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
     if (op == "&" && contextp && contextp->typeName == "string") {
         // Literals in a string concatenation are characters, whatever they spell
         const VType oneChar = stringType(expr.flp, 1);
-        lp = lowerExpr(*expr.a, aChar ? &oneChar : contextp);
+        // An aggregate operand has its own bounds, not the whole result's
+        const VType anyLength = stringType(expr.flp, 0);
+        const auto operandType = [&](const Expr& operand, bool isChar) {
+            if (isChar) return &oneChar;
+            const bool aggregate
+                = operand.kind == Expr::AGG_POSITIONAL || operand.kind == Expr::AGG_NAMED;
+            return aggregate ? &anyLength : contextp;
+        };
+        lp = lowerExpr(*expr.a, operandType(*expr.a, aChar));
         if (!lp) return false;
-        rp = lowerExpr(*expr.b, bChar ? &oneChar : contextp);
+        rp = lowerExpr(*expr.b, operandType(*expr.b, bChar));
     } else if (bChar && !aChar) {
         lp = lowerTypedOperand(*expr.a, scalarContext(*expr.a, *expr.b));
         if (!lp) return false;

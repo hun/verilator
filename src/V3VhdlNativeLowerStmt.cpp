@@ -2605,13 +2605,18 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         }
         break;
     }
+    case Expr::AGG_POSITIONAL:
+    case Expr::AGG_NAMED:
     case Expr::CALL:
     case Expr::INDEX: {
         // A function of constant actuals folds to its characters, as a constant
-        // initialized from it does
+        // initialized from it does; an aggregate in a message is a string
+        const bool aggregate = expr.kind == Expr::AGG_POSITIONAL || expr.kind == Expr::AGG_NAMED;
+        const VType anyLength = stringType(expr.flp, 0);
         VType type;
-        if (!actualType(expr, type) || type.elemWidth != 8 || readsObject(expr)) return false;
-        AstNodeExpr* const valuep = lowerExpr(expr, nullptr);
+        if (!aggregate && (!actualType(expr, type) || type.elemWidth != 8)) return false;
+        if (readsObject(expr)) return false;
+        AstNodeExpr* const valuep = lowerExpr(expr, aggregate ? &anyLength : nullptr);
         if (!valuep) {
             discardPendingStmts();
             return false;
