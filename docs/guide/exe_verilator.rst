@@ -2459,6 +2459,16 @@ Summary:
 
    Displays program version and exits.
 
+.. option:: --vhdl-comb-inputs
+
+   Assume that the data inputs of a VHDL top do not change in the same
+   evaluation as a clock edge that samples them. More VHDL processes with a
+   sensitivity list then become combinational blocks, which simulate faster.
+
+   If the assumption does not hold, a register may sample the new value of
+   the logic between an input and the register, where VHDL samples the old
+   one. Defaults to off.
+
 .. option:: --vpi
 
    Enable the use of VPI and linking against the :file:`verilated_vpi.cpp` files.

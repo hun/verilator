@@ -2001,6 +2001,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
         showVersion(false);
         v3Global.vlExit(0);
     });
+    DECL_OPTION("-vhdl-comb-inputs", OnOff, &m_vhdlCombInputs);
     DECL_OPTION("-vpi", OnOff, &m_vpi);
 
     DECL_OPTION("-Wall", CbCall, []() { FileLine::globalWarnOff(V3ErrorCode::I_LINT, false); });

@@ -411,7 +411,8 @@ Known limitations
   ``V3Delayed``, which is quadratic in initial blocks that hold nonblocking assignments.
   The usual reasons are a signal not assigned on every path, a signal the process both
   reads and drives, and an output that depends on an input port of the top and is read by
-  a clocked process. ``--stats`` counts the processes made combinational.
+  a clocked process, unless :vlopt:`--vhdl-comb-inputs` is given. ``--stats`` counts the
+  processes made combinational.
 - Large memories and some whole-core elaborations can exhaust memory.
 - Verilation time also grows with the square of the number of arms in one
   ``case`` statement, or of ``elsif`` alternatives in one chain, in ``V3Const``

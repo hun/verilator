@@ -863,7 +863,9 @@ class CombProcesses final {
         return varps;
     }
     void markGraph() {
-        mark<GraphWay::FORWARD>({m_inputps.begin(), m_inputps.end()}, FROM_TIME);
+        if (!v3Global.opt.vhdlCombInputs()) {
+            mark<GraphWay::FORWARD>({m_inputps.begin(), m_inputps.end()}, FROM_TIME);
+        }
         for (const Block& block : m_blocks) {
             if (block.isComb()) continue;
             if (block.event) mark<GraphWay::FORWARD>(block.writeps, FROM_EVENT);

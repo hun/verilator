@@ -273,7 +273,8 @@ for each of its instances:
 - an output reaches a register or another event-driven statement, and either comes from
   an input port of the top or from a timed process, which may change in the same delta
   as the clock, or the statement runs on a signal that is itself driven on an event,
-  such as a divided clock. A register's asynchronous reset does not count;
+  such as a divided clock. A register's asynchronous reset does not count, and
+  :vlopt:`--vhdl-comb-inputs` leaves out the input ports of the top;
 - an output is on a combinational loop, or another statement drives the same bits, or a
   clocked process drives other bits of the same signal.
 
