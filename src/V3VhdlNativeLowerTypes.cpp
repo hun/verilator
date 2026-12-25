@@ -1179,8 +1179,10 @@ AstNodeStmt* Lowering::makeInitialAssign(AstVar* varp, const VType& type, const 
         rhsp->deleteTree();
         return nullptr;
     }
-    return new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
-                         resizeExpr(rhsp, type, flp)};
+    AstNodeExpr* const lhsp = new AstVarRef{flp, varp, VAccess::WRITE};
+    AstNodeExpr* const valuep = resizeExpr(rhsp, type, flp);
+    if (m_variables.count(varp)) return newVariableAssign(flp, lhsp, valuep);
+    return new AstAssign{flp, lhsp, valuep};
 }
 
 void Lowering::emitInitialValue(AstNodeModule* modp, AstVar* varp, const VType& type,

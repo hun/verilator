@@ -403,6 +403,22 @@ bool astHasZ(AstNode* nodep) {
     return found;
 }
 
+//! Assign a variable, whose two-state storage reads 'Z' as '0'. V3Tristate would take a
+//! high-impedance constant for a tristate driver and give the variable its value too late.
+AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
+    AstAssign* const assignp = new AstAssign{flp, lhsp, rhsp};
+    rhsp->foreach([=](AstConst* constp) {
+        // V3Tristate compares with a 'Z' literal exactly
+        for (AstNode* nodep = constp; nodep != assignp; nodep = nodep->backp()) {
+            if (VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) return;
+        }
+        for (int bit = 0; bit < constp->width(); ++bit) {
+            if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, '0');
+        }
+    });
+    return assignp;
+}
+
 bool Lowering::choiceListWide(const std::vector<ExprP>& choices) {
     for (const ExprP& choicep : choices) {
         int64_t low = 0;
@@ -940,7 +956,7 @@ AstNodeStmt* Lowering::lowerAggregateAssign(FileLine* flp, const Expr& target, c
         }
         AstNodeStmt* assignp = nullptr;
         if (variable) {
-            assignp = new AstAssign{flp, lhsp, partp};
+            assignp = newVariableAssign(flp, lhsp, partp);
         } else if (concurrentProc) {
             assignp = new AstAssignW{flp, lhsp, partp};
         } else {
@@ -1035,7 +1051,7 @@ AstNodeStmt* Lowering::lowerAssign(const Stmt& stmt, bool concurrent, bool varia
     }
     // Only variable assignments update immediately; a signal write waits for the
     // delta even in the time-zero activation (IEEE 1076-2008 10.5)
-    if (variable) return new AstAssign{stmt.flp, lhsp, rhsp};
+    if (variable) return newVariableAssign(stmt.flp, lhsp, rhsp);
     if (stmt.force == Stmt::FORCE_SET) {
         v3Global.setHasForceableSignals();
         // The force overlays the signal, so its drivers keep writing the variable, which

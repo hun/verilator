@@ -1291,7 +1291,7 @@ void Lowering::emitModuleConstant(const Decl& decl, const std::string& prefix) {
             m_scope[name.first] = VarInfo{varp, rc.type, true};
             AstNodeExpr* const lhsp = new AstVarRef{rc.flp, varp, VAccess::WRITE};
             AstNodeStmt* const assignp
-                = new AstAssign{rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp)};
+                = newVariableAssign(rc.flp, lhsp, resizeExpr(valuep, rc.type, rc.flp));
             m_modp->addStmtsp(new AstInitialStatic{rc.flp, takePendingFor(assignp)});
         }
     }
@@ -3418,7 +3418,7 @@ void Lowering::emitDelayedConditional(const Concurrent& stmt, const VType& ltype
                 ok = false;
                 break;
             }
-            add(thenp, new AstAssign{flp, write(nextp), resizeExpr(exprp, ltype, flp)});
+            add(thenp, newVariableAssign(flp, write(nextp), resizeExpr(exprp, ltype, flp)));
             AstNodeStmt* waitp = nullptr;  // Null for no delay
             AstNodeExpr* atp = makeNow(flp);
             if (delayp && !staticZeroDelay(delayp)) {

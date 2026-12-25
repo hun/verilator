@@ -2404,8 +2404,8 @@ bool Lowering::bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env) {
                     "__Vfn_" + std::to_string(++m_localVarSeq) + "__" + name.first, declType.dtp};
                 m_modp->addStmtsp(varp);
                 addPendingStmt(
-                    new AstAssign{decl.flp, new AstVarRef{decl.flp, varp, VAccess::WRITE},
-                                  resizeExpr(initp->cloneTree(false), declType, decl.flp)});
+                    newVariableAssign(decl.flp, new AstVarRef{decl.flp, varp, VAccess::WRITE},
+                                      resizeExpr(initp->cloneTree(false), declType, decl.flp)));
                 InlineBinding binding{new AstVarRef{decl.flp, varp, VAccess::READ}, true, true,
                                       VType{}, nullptr};
                 binding.type = declType;
@@ -2565,7 +2565,7 @@ bool Lowering::materializeActuals(const SubprogramDecl& subp, InlineEnv& env,
                              binding.exprp->dtypep()};
             m_modp->addStmtsp(varp);
             AstNodeStmt* const initp
-                = new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, binding.exprp};
+                = newVariableAssign(flp, new AstVarRef{flp, varp, VAccess::WRITE}, binding.exprp);
             prologsp
                 = prologsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(prologsp, initp) : initp;
             binding.exprp = new AstVarRef{flp, varp, VAccess::READ};
@@ -2581,7 +2581,7 @@ AstNodeExpr* Lowering::holdInTemp(FileLine* flp, const std::string& name, AstNod
         = new AstVar{flp, VVarType::VAR, "__Vfn_" + std::to_string(++m_localVarSeq) + "__" + name,
                      valuep->dtypep()};
     m_modp->addStmtsp(varp);
-    addPendingStmt(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep});
+    addPendingStmt(newVariableAssign(flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep));
     return new AstVarRef{flp, varp, VAccess::READ};
 }
 
@@ -2742,9 +2742,9 @@ bool Lowering::evalFuncVarAssign(const Stmt& stmt) {
             return false;
         }
         // A real variable takes the assignment as a statement
-        addPendingStmt(new AstAssign{flp,
-                                     new AstVarRef{flp, it->second.materializedp, VAccess::WRITE},
-                                     resizeExpr(valuep, it->second.type, flp)});
+        addPendingStmt(
+            newVariableAssign(flp, new AstVarRef{flp, it->second.materializedp, VAccess::WRITE},
+                              resizeExpr(valuep, it->second.type, flp)));
         return true;
     }
     // A value that folds is bound as a constant, so a loop that updates a local from its
@@ -2819,7 +2819,7 @@ bool Lowering::evalFuncElementAssign(const Stmt& stmt) {
             lhsp->deleteTree();
             return false;
         }
-        addPendingStmt(new AstAssign{flp, lhsp, resizeExpr(valuep, elemType, flp)});
+        addPendingStmt(newVariableAssign(flp, lhsp, resizeExpr(valuep, elemType, flp)));
         return true;
     }
     // Each element write rebuilds the local's whole value, and a body that reads
@@ -4206,8 +4206,8 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
                     frameRef.liveScope = saveScope();
                     AstNodeExpr* const valuep
                         = i + 1 == rc.names.size() ? rc.valuep : rc.valuep->cloneTree(false);
-                    AstNodeStmt* const initp = new AstAssign{
-                        rc.flp, new AstVarRef{rc.flp, varp, VAccess::WRITE}, valuep};
+                    AstNodeStmt* const initp = newVariableAssign(
+                        rc.flp, new AstVarRef{rc.flp, varp, VAccess::WRITE}, valuep);
                     initsp = initsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(initsp, initp)
                                     : initp;
                 }
@@ -4230,7 +4230,7 @@ AstNodeStmt* Lowering::expandSubprogram(const Expr& callExpr, const SubprogramDe
             if (decl.init) rhsp = lowerExpr(*decl.init, &ltype);
             if (!rhsp) rhsp = makeDefaultValue(decl.flp, ltype);
             AstNodeExpr* const lhsp = new AstVarRef{decl.flp, varp, VAccess::WRITE};
-            AstNodeStmt* const initp = new AstAssign{decl.flp, lhsp, rhsp};
+            AstNodeStmt* const initp = newVariableAssign(decl.flp, lhsp, rhsp);
             initsp = initsp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(initsp, initp) : initp;
         }
     }
@@ -4527,9 +4527,9 @@ AstNodeStmt* Lowering::lowerReturn(const Stmt& stmt) {
             valuep->deleteTree();
             return nullptr;
         }
-        headp = new AstAssign{flp,
-                              new AstVarRef{flp, m_retFrames[frameIndex].resultp, VAccess::WRITE},
-                              resizeExpr(valuep, type, flp)};
+        headp = newVariableAssign(
+            flp, new AstVarRef{flp, m_retFrames[frameIndex].resultp, VAccess::WRITE},
+            resizeExpr(valuep, type, flp));
         headp = takePendingFor(headp);
     } else if (stmt.value) {
         unsupportedError(flp, "return value in a procedure body");

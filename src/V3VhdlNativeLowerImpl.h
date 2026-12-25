@@ -2389,6 +2389,7 @@ bool aggregateHasOthers(const Expr& expr);
 VType cloneArrayChain(const VType& type);
 std::string stringTextOfConst(AstConst* constp);
 bool astHasZ(AstNode* nodep);
+AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);
 bool readsFile(const SubprogramDecl& subp);

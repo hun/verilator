@@ -3654,7 +3654,7 @@ AstNodeStmt* Lowering::lowerDynamicSliceAssign(const Stmt& stmt, bool variable) 
                                         makeIntConst(flp, i * elemWidth), elemWidth};
         rhsp->dtypep(findVectorWidth(flp, baseType.kwd, baseType.signing, elemWidth));
         AstNodeStmt* const assignp
-            = variable ? static_cast<AstNodeStmt*>(new AstAssign{flp, lhsp, rhsp})
+            = variable ? static_cast<AstNodeStmt*>(newVariableAssign(flp, lhsp, rhsp))
                        : static_cast<AstNodeStmt*>(new AstAssignDly{flp, lhsp, rhsp});
         headp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
             headp, new AstIf{flp, condp, assignp, nullptr});

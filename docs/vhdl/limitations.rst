@@ -138,6 +138,17 @@ preserved for a tristate driver and resolves to 0 elsewhere. There is no
 nine-state resolution: two enabled drivers with different values resolve to 1,
 where VHDL produces ``'X'``.
 
+A variable holds ``'Z'`` as 0, as does the result of a function that is not folded. A
+signal assigned from one is therefore driven to 0 rather than released, so a process or
+a function that shares a bus has to assign the ``'Z'`` to the signal itself. The same
+holds for a ``'Z'`` in a conditional assignment with an ``after`` clause.
+
+A signal driven with ``'Z'`` by a process or a waveform keeps what is assigned to it at
+time zero as one more driver: an initial value of ``'1'``, or a ``'1'`` that the process
+drives in its run at time zero, is never released, and the signal stays at 1. A concurrent
+assignment such as ``s <= d when en = '1' else 'Z';`` does not have this problem when
+the signal has no initial value.
+
 An integer, enumeration or real object with no initializer starts at ``T'left`` (IEEE
 1076-2008 6.4.2.3 and 6.4.2.4): ``integer`` at -2147483648, ``integer range 3 to 9`` at 3. The
 same holds for each such element of an array or record, an ``out`` port and an ``out`` variable
