@@ -6,3 +6,14 @@
 # hides a bug is worse than a noisy report. See docs/vhdl/limitations.rst for the causes.
 RUN_DIVERGE :: ours='.*\? :: A message that is not a literal prints as a placeholder, as documented
 RUN_DIVERGE :: own/t_vhdl_default_reset :: Its vectors are random only with +verilator+rand+reset, which the script does not pass
+REJECTS_LEGAL :: ^own/t_vhdl_attr_val_bad %Error: .*'val outside the range of the type :: A static value outside its type is an elaboration error here
+REJECTS_LEGAL :: ^own/t_vhdl_enum_bound_bad %Error: .*'succ' of the last enumeration literal :: A static value outside its type is an elaboration error here
+REJECTS_LEGAL :: ^own/t_vhdl_int_attr_bad %Error: .*'leftof' of the last value :: A static value outside its type is an elaboration error here
+REJECTS_LEGAL :: ^own/t_vhdl_div_zero_bad %Error: .*VHDL: division by zero :: A static division by zero is an elaboration error here
+REJECTS_LEGAL :: ^own/t_vhdl_driver_bad %Error: .*unresolved signal 's' has more than one driver :: IEEE 1076-2008 6.4.2.3, checked here at elaboration
+REJECTS_LEGAL :: ^own/t_vhdl_pkg_signal_drv_bad %Error: .*unresolved signal 'tally' has more than one driver :: IEEE 1076-2008 6.4.2.3, checked here at elaboration
+REJECTS_LEGAL :: ^own/t_vhdl_entity_item_bad %Error: .*unsupported entity declaration item 'alias' :: The test pins the diagnostic for an entity item the parser lacks
+REJECTS_LEGAL :: ^own/t_vhdl_noarch %Error: .*Entity 'lonely' has no architecture :: A top with no architecture is refused
+REJECTS_LEGAL :: ^own/t_vhdl_pkg_dup_bad %Error: .*Duplicate VHDL package: 'p' :: A second package of one name in one run is refused rather than replacing the first
+REJECTS_LEGAL :: ^own/t_vhdl_unbound_component_bad %Error: .*Cannot find VHDL entity 'other' :: An unbound component is refused rather than left open
+ACCEPTS_ILLEGAL :: ^own/t_vhdl_shared step 0: .*shared variable must be a protected type :: Accepted as VHDL-93 allows, as documented

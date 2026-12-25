@@ -13,6 +13,13 @@ divergence.  Each case goes through two stages.  The analysis stage analyzes the
 elaborates the top with every tool.  The run stage builds and runs the cases all three tools
 accepted, and compares the text of the reports and assertions, in order.
 
+In a GHDL library a later analysis of a unit replaces the earlier one, so Verilator, which
+reads all files at once, is not given a file whose units were all replaced.  Where a unit is
+still there twice, or the references themselves bind no unit to an instance, a rejection is
+SKIP, not REJECTS_LEGAL.  A case with a --stop-time is built with a main() that ends there.
+
+Each case's build directory is removed once its result is known; --keep-work keeps it.
+
 Buckets, worst first:
 
   CRASH            Verilator hit an internal error, a signal or ran out of memory
@@ -41,6 +48,7 @@ import os
 import re
 import resource
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -52,6 +60,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SEVERITY = ['CRASH', 'ACCEPTS_ILLEGAL', 'REJECTS_LEGAL', 'RUN_DIVERGE', 'UNSUP', 'REF_DISAGREE',
             'TIMEOUT', 'KNOWN', 'SKIP', 'MATCH']
 MEM_LIMIT = 6 * 1024**3  # per Verilator process, so a runaway fails one case
+CACHE_FORMAT = 3  # bump when what a stage runs or records changes
 OUTPUT_LIMIT = 64 * 1024**2  # per command; a simulation that prints without end counts as timed out
 STD_GHDL = {'1993': '93c', '2000': '00', '2002': '02', '2008': '08', '2019': '19'}
 ENTITY_RE = re.compile(r'^\s*entity\s+(\w+)\s+is\b', re.I | re.M)
@@ -67,6 +76,37 @@ OURS_SEVERITY = {'Warning': 'warning', 'Error': 'error', 'Fatal': 'failure'}
 # Diagnostics for constructs the frontend refuses without the word Unsupported
 REFUSED_RE = re.compile(r"unknown identifier 'now'")
 GHDL_UNPORTABLE = re.compile(r'^(--ieee|--std=(?!\d)|-fsynopsys|-frelaxed|--force-analysis|-P|--work)')
+UNIT_RE = re.compile(
+    r'^[ \t]*(?:(?P<kind>entity|context|package(?:\s+body)?)\s+(?P<name>\w+)\s+is\b'
+    r'|configuration\s+(?P<config>\w+)\s+of\b'
+    r'|architecture\s+(?P<arch>\w+)\s+of\s+(?P<of>\w+)\s+is\b)', re.I | re.M)
+GHDL_UNBOUND_RE = re.compile(r'instance "\w+" of component "(\w+)" is not bound', re.I)
+NVC_UNBOUND_RE = re.compile(r'cannot find entity for component (\w+)', re.I)
+OURS_DUP_RE = re.compile(r"Duplicate VHDL (\w+): '(\w+)'")
+OURS_UNBOUND_RE = re.compile(r"Cannot find VHDL entity '(?P<entity>\w+)' for instance"
+                             r"|Entity '(?P<noarch>\w+)' has no architecture")
+STOP_FS = {'fs': 1, 'ps': 10**3, 'ns': 10**6, 'us': 10**9, 'ms': 10**12, 'sec': 10**15}
+# Like the main() of --main, but it ends after the last event at the stop time
+STOP_MAIN = '''#include "verilated.h"
+#include "Vsim.h"
+
+#include <memory>
+
+int main(int argc, char** argv) {
+    const std::unique_ptr<VerilatedContext> contextp{new VerilatedContext};
+    contextp->commandArgs(argc, argv);
+    const std::unique_ptr<Vsim> topp{new Vsim{contextp.get(), ""}};
+    uint64_t stop = %dULL;  // In femtoseconds, then in units of the time precision
+    for (int i = contextp->timeprecision(); i > -15; --i) stop /= 10;
+    while (!contextp->gotFinish()) {
+        topp->eval();
+        if (!topp->eventsPending() || topp->nextTimeSlot() > stop) break;
+        contextp->time(topp->nextTimeSlot());
+    }
+    topp->final();
+    return 0;
+}
+'''
 
 class Case:
     """One design: ordered analysis steps (lists of files), then an optional top to run."""
@@ -77,6 +117,7 @@ class Case:
         self.src = Path(workdir_src)
         self.std = '2008'
         self.steps: List[List[str]] = []  # each a list of file names relative to src
+        self.elab_at: Optional[int] = None  # Steps analyzed before the top, None for all
         self.top: Optional[str] = None
         self.generics: List[str] = []  # 'NAME=VALUE'
         self.stop_time: Optional[str] = None
@@ -91,6 +132,65 @@ class Case:
 
     def files(self):
         return [f for step in self.steps for f in step]
+
+
+# ---------------------------------------------------------------- library contents
+
+
+def units(path):
+    """The design units a file declares, as (kind, name) or ('architecture', entity, name)."""
+    text = re.sub(r'--[^\n]*|/\*.*?\*/', '', path.read_text(errors='replace'), flags=re.S | re.M
+                  ) if path.is_file() else ''
+    found = []
+    for match in UNIT_RE.finditer(text):
+        if match.group('arch'):
+            found.append(('architecture', match.group('of').lower(), match.group('arch').lower()))
+        elif match.group('config'):
+            found.append(('configuration', match.group('config').lower()))
+        else:
+            found.append((' '.join(match.group('kind').lower().split()),
+                          match.group('name').lower()))
+    return found
+
+
+def library(case, files):
+    """The files without those whose every unit a later analysis replaced or made obsolete."""
+    later = set()
+    kept = []
+    for name in reversed(files):
+        found = units(case.src / name)
+        dead = [
+            unit in later or (unit[0] == 'architecture' and ('entity', unit[1]) in later)
+            or (unit[0] == 'package body' and ('package', unit[1]) in later) for unit in found
+        ]
+        if not found or not all(dead):
+            kept.append(name)
+        later.update(found)
+    return kept[::-1]
+
+
+def skip_reason(case, files, refs_unbound, msg):
+    """Why this error says nothing about the frontend, or None.
+
+    refs_unbound is what the references left unbound in the top, None for an analysis step.
+    """
+    if case.corpus == 'own':
+        return None
+    found = [unit for name in files for unit in units(case.src / name)]
+    dup = OURS_DUP_RE.search(msg)
+    if dup and found.count((dup.group(1), dup.group(2).lower())) > 1:
+        return "%s '%s' is in the library twice" % dup.groups()
+    unbound = OURS_UNBOUND_RE.search(msg)
+    if not unbound:
+        return None
+    name = (unbound.group('entity') or unbound.group('noarch')).lower()
+    if refs_unbound is not None:
+        missing = name in refs_unbound
+    elif unbound.group('entity'):  # The references did not elaborate: nothing can bind it
+        missing = ('entity', name) not in found
+    else:
+        missing = not any(unit[:2] == ('architecture', name) for unit in found)
+    return "no unit binds '%s' in the references either" % name if missing else None
 
 
 # ---------------------------------------------------------------- corpora
@@ -175,6 +275,7 @@ def load_ghdl(ghdl_dir):
                     simple = False
                     break
                 case.top = tops[0]
+                case.elab_at = len(case.steps)
                 case.run = cmd.startswith('elab_simulate')
                 ran = True
             else:
@@ -213,7 +314,9 @@ def load_own():
             continue
         case.steps = [[match.group(1)]]
         source = (tests / match.group(1)).read_text(errors='replace')
-        case.std = '2019' if re.search(r"\b(view|converse)\b", source, re.I) else '2008'
+        # 'view' alone is an ordinary identifier before VHDL-2019
+        case.std = '2019' if re.search(r":\s*view\s*[\w(]|\bview\s+\w+\s+of\b|'converse\b", source,
+                                       re.I) else '2008'
         top = re.search(r"'--top-module',\s*'(\w+)'", text)
         case.top = top.group(1) if top else pick_top(tests / match.group(1))
         case.run = "'--binary'" in text and '.cpp' not in text
@@ -321,7 +424,13 @@ def ref_analysis(tool, case, work, tools):
     """Verdict per analysis step and for the elaboration of the top, on one reference tool."""
     work.mkdir(parents=True, exist_ok=True)
     verdicts = []
-    for step in case.steps:
+    replay = case.steps[:case.elab_at] if case.top and case.elab_at is not None else []
+    if len(replay) == len(case.steps):
+        replay = []
+    for idx, step in enumerate(case.steps + replay):
+        if idx == len(case.steps):  # the library the top is built from has no later units
+            shutil.rmtree(work)
+            work.mkdir()
         files = [str((case.src / f).resolve()) for f in step]
         if tool == 'ghdl':
             cmd = ['ghdl', '-a'] + ghdl_flags(case) + ['--workdir=' + str(work)] + files
@@ -329,7 +438,8 @@ def ref_analysis(tool, case, work, tools):
             cmd = ['nvc'] + nvc_flags(case) + ['--work=' + str(work / 'work')
                                                ] + nvc_analyze(case) + files
         rc, out, tmo = run(cmd, work, tools.args.timeout)
-        verdicts.append(['timeout' if tmo else 'ok' if rc == 0 else 'error', first_error(out)])
+        if idx < len(case.steps):  # a replayed step has its verdict already
+            verdicts.append(['timeout' if tmo else 'ok' if rc == 0 else 'error', first_error(out)])
     if case.top:
         gen = ['-g' + g for g in case.generics]
         if tool == 'ghdl':
@@ -338,8 +448,21 @@ def ref_analysis(tool, case, work, tools):
             cmd = ['nvc'] + nvc_flags(case) + ['--work=' + str(work / 'work'), '-e'] + gen + [
                 case.top]
         rc, out, tmo = run(cmd, work, tools.args.timeout)
-        verdicts.append(['timeout' if tmo else 'ok' if rc == 0 else 'error', first_error(out)])
+        unbound = (GHDL_UNBOUND_RE if tool == 'ghdl' else NVC_UNBOUND_RE).findall(out)
+        verdicts.append([
+            'timeout' if tmo else 'ok' if rc == 0 else 'error',
+            first_error(out),
+            sorted({name.lower()
+                    for name in unbound})
+        ])
     return verdicts
+
+
+def all_errors(out):
+    return [
+        line.strip()[:200] for line in out.splitlines()
+        if line.startswith('%Error') and 'Exiting due to' not in line
+    ]
 
 
 def ours_status(rc, out, timed_out):
@@ -361,8 +484,9 @@ def ours_analysis(case, work, tools, ref_verdicts):
     work.mkdir(parents=True, exist_ok=True)
     verdicts = []
     accepted = []
+    elab_files = []
     for idx, step in enumerate(case.steps):
-        files = [str((case.src / f).resolve()) for f in accepted + step]
+        files = [str((case.src / f).resolve()) for f in library(case, accepted + step)]
         cmd = [tools.verilator, '--language', 'vhdl', '--lint-only', '-Wno-fatal'] + files
         rc, out, tmo = run(cmd, work, tools.args.timeout, True, tools.env)
         # only an error in this step's files counts against it
@@ -371,16 +495,18 @@ def ours_analysis(case, work, tools, ref_verdicts):
         status = ours_status(rc, text, tmo) if rc != 0 else 'ok'
         if rc != 0 and not text:
             status = 'ok'  # an error about an earlier file or a missing top
-        verdicts.append([status, first_error(text)])
+        verdicts.append([status, first_error(text), all_errors(text)])
         if idx < len(ref_verdicts) and ref_verdicts[idx][0] == 'ok':
             accepted += step
+        if case.elab_at is None or idx < case.elab_at:
+            elab_files = list(accepted)
     if case.top:
-        files = [str((case.src / f).resolve()) for f in accepted]
+        files = [str((case.src / f).resolve()) for f in library(case, elab_files)]
         gen = ['-G' + g for g in case.generics]
         cmd = [tools.verilator, '--language', 'vhdl', '--lint-only', '-Wno-fatal', '--top-module',
                case.top] + gen + files
         rc, out, tmo = run(cmd, work, tools.args.timeout, True, tools.env)
-        verdicts.append([ours_status(rc, out, tmo), first_error(out)])
+        verdicts.append([ours_status(rc, out, tmo), first_error(out), all_errors(out)])
     return verdicts
 
 
@@ -424,11 +550,21 @@ def run_ref(tool, case, work, tools):
 
 
 def run_ours(case, work, tools):
-    files = [str((case.src / f).resolve()) for f in case.files()]
+    names = [f for step in case.steps[:case.elab_at] for f in step]
+    files = [str((case.src / f).resolve()) for f in library(case, names)]
     gen = ['-G' + g for g in case.generics]
     obj = work / 'obj'
-    cmd = [tools.verilator, '--language', 'vhdl', '--binary', '--timing', '-Wno-fatal',
-           '--top-module', case.top, '-Mdir', str(obj), '-j', '1', '-o', 'sim'] + gen + files
+    mode = ['--binary']
+    if case.stop_time:
+        value, unit = re.fullmatch(r'(\d+)\s*([a-z]+)', case.stop_time.lower()).groups()
+        work.mkdir(parents=True, exist_ok=True)
+        (work / 'main.cpp').write_text(STOP_MAIN % (int(value) * STOP_FS[unit]))
+        mode = [
+            '--cc', '--exe', '--build', '--prefix', 'Vsim', '-CFLAGS', '-DVL_TIME_CONTEXT',
+            str(work / 'main.cpp')
+        ]
+    cmd = [tools.verilator, '--language', 'vhdl', *mode, '--timing', '-Wno-fatal', '--top-module',
+           case.top, '-Mdir', str(obj), '-j', '1', '-o', 'sim'] + gen + files
     rc, out, tmo = run(cmd, work, tools.args.build_timeout, True, tools.env)
     if rc != 0 or tmo:
         return {'build': ours_status(rc, out, tmo), 'detail': first_error(out)}
@@ -443,8 +579,18 @@ def run_ours(case, work, tools):
 def classify_analysis(case, ref_g, ref_n, ours):
     """Worst bucket over the steps, with the first message behind it."""
     worst = ('MATCH', '')
+    accepted: List[str] = []
+    elab_files: List[str] = []
     for idx, (vg, vn) in enumerate(zip(ref_g, ref_n)):
         vo = ours[idx] if idx < len(ours) else ['ok', '']
+        if idx < len(case.steps):
+            files = library(case, accepted + case.steps[idx])
+            if vg[0] == 'ok':
+                accepted += case.steps[idx]
+            if case.elab_at is None or idx < case.elab_at:
+                elab_files = list(accepted)
+        else:  # The elaboration of the top
+            files = library(case, elab_files)
         if 'timeout' in (vg[0], vn[0], vo[0]):
             bucket, msg = 'TIMEOUT', 'step %d' % idx
         elif vg[0] != vn[0]:
@@ -461,14 +607,27 @@ def classify_analysis(case, ref_g, ref_n, ours):
         else:
             # Step agrees with the references, or a `fail` test's rejection is expected
             continue
+        if bucket == 'REJECTS_LEGAL':
+            unbound = None
+            if idx == len(case.steps):
+                unbound = ref_g[idx][2] + ref_n[idx][2]
+            # SKIP for a unit that is there twice, or if an unbound instance explains every
+            # error; else report the first error it does not explain
+            errors = vo[2] or [vo[1]]
+            reasons = [skip_reason(case, files, unbound, error) for error in errors]
+            twice = [r for e, r in zip(errors, reasons) if r and OURS_DUP_RE.search(e)]
+            if twice or all(reasons):
+                bucket, msg = 'SKIP', (twice or reasons)[0]
+            else:
+                msg = errors[reasons.index(None)]
+                if 'Unsupported' in msg:
+                    bucket = 'UNSUP'
         if SEVERITY.index(bucket) < SEVERITY.index(worst[0]):
             worst = (bucket, msg)
     return worst
 
 
-def compare_run(case, ref_g, ref_n, ours):
-    if ours.get('timeout') and case.stop_time:  # Verilator has no run-time stop time
-        return 'TIMEOUT', 'ours has no stop time %s' % case.stop_time
+def compare_run(ref_g, ref_n, ours):
     if ours.get('timeout') and not (ref_g['timeout'] or ref_n['timeout']):
         return 'RUN_DIVERGE', 'ours did not finish, the references did'
     if ref_g['timeout'] or ref_n['timeout'] or ours.get('timeout'):
@@ -524,8 +683,8 @@ class Known:
 
 def cache_key(case, tools, parts):
     digest = hashlib.sha1()
-    digest.update(json.dumps([case.key, case.std, case.steps, case.top, case.generics,
-                              case.stop_time, case.run]).encode())
+    digest.update(json.dumps([CACHE_FORMAT, case.key, case.std, case.steps, case.elab_at,
+                              case.top, case.generics, case.stop_time, case.run]).encode())
     for rel in case.files():
         digest.update((case.src / rel).read_bytes() if (case.src / rel).is_file() else b'?')
     for part in parts:
@@ -564,16 +723,21 @@ def do_case(case, tools, known):
     all_ok = all(v[0] == 'ok' for v in ref_g) and all(v[0] == 'ok' for v in ref_n) and all(
         v[0] == 'ok' for v in ours)
     if bucket == 'MATCH' and all_ok and case.run and case.top and tools.args.stage == 'run':
-        res_g = cached(tools, store, 'ghdl_run', case, ['ghdl'],
-                       lambda: run_ref('ghdl', case, work / 'ghdl', tools))
-        res_n = cached(tools, store, 'nvc_run', case, ['nvc'],
-                       lambda: run_ref('nvc', case, work / 'nvc', tools))
+        def run_again(tool):
+            if not (work / tool).is_dir():  # the analysis came from the cache
+                ref_analysis(tool, case, work / tool, tools)
+            return run_ref(tool, case, work / tool, tools)
+
+        res_g = cached(tools, store, 'ghdl_run', case, ['ghdl'], lambda: run_again('ghdl'))
+        res_n = cached(tools, store, 'nvc_run', case, ['nvc'], lambda: run_again('nvc'))
         res_o = cached(tools, store, 'ours_run', case, ['ours'],
                        lambda: run_ours(case, work / 'ours', tools))
-        bucket, msg = compare_run(case, res_g, res_n, res_o)
+        bucket, msg = compare_run(res_g, res_n, res_o)
         ran = 'run'
     elif bucket == 'MATCH':
         ran = 'analysis'
+    if not tools.args.keep_work:
+        shutil.rmtree(work, ignore_errors=True)
     reason = known.reason(bucket, case.key, msg) if bucket != 'MATCH' else None
     if reason is not None:
         bucket, msg = 'KNOWN', bucket + ': ' + msg + ' (' + reason + ')'
@@ -599,6 +763,8 @@ def main():
     parser.add_argument('--work-dir', type=Path, default=Path('/tmp/claude/xcmp/work'))
     parser.add_argument('--cache-dir', type=Path, default=Path('/tmp/claude/xcmp/cache'))
     parser.add_argument('--no-cache', action='store_true')
+    parser.add_argument('--keep-work', action='store_true',
+                        help="keep each case's build directory")
     parser.add_argument('--known', default=str(Path(__file__).with_name('vhdl_cross_check.known')),
                         help='file of accepted divergences')
     parser.add_argument('--out', help='write a TSV of all results here')
