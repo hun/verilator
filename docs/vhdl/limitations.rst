@@ -245,7 +245,13 @@ and a call of a function of constants returning a string. A part whose text is
 only known at run time, such as a string variable or signal, a character or a
 call of a function returning a string, prints its text too, and the decimal
 digits of an integer's ``to_string`` do as well, and ``true`` or ``false`` for
-a Boolean's. An enumeration's ``to_string`` of a run-time value is refused. The
+a Boolean's. An enumeration's ``to_string`` of a run-time value is refused.
+A ``std_logic`` or a vector of it that is constant at elaboration prints its ``'Z'``
+elements as ``Z``, and ``'X'``, ``'U'``, ``'W'`` and ``'-'`` all as ``X``; ``'L'`` and
+``'H'`` print as ``0`` and ``1``. A signal or variable has only 0 and 1 to print, so one
+that VHDL holds at ``'Z'`` or ``'L'`` prints ``0``, with no diagnostic: whether it can be
+``'Z'`` there is not known at elaboration. This holds for ``to_string``, ``to_hstring``,
+``to_ostring``, ``'image`` and ``write`` alike. The
 severity picks the printed prefix: a note is ``-Info``, a warning ``%Warning``
 and an error ``%Error``, each with the time, file and line, as for a
 SystemVerilog ``$info``, ``$warning`` and ``$error``. An error does not stop
@@ -279,7 +285,7 @@ four. A character that is not ``1`` or ``H`` reads as 0, and the ``good`` argume
 not supported. A file declared in an architecture or a package, a file passed to a
 subprogram, ``file_open`` with a status, ``read`` of a real or a string, ``hwrite``,
 ``owrite``, ``oread`` and ``bwrite`` are refused. A ``std_logic`` value other than ``'0'`` and
-``'1'`` prints as its two-state value, as elsewhere in this model.
+``'1'`` prints as in a report message (see above).
 
 Timing
 ~~~~~~

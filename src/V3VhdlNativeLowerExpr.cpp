@@ -498,6 +498,17 @@ ExprP Lowering::indexOfNoFormalCall(const Expr& expr) const {
     return indexed;
 }
 
+//! The logic values of a constant as characters, the leftmost first. The model has one
+//! unknown value, so 'U', 'W' and '-' print as 'X'.
+std::string logicTextOfConst(const AstConst* constp) {
+    const V3Number& num = constp->num();
+    std::string text;
+    for (int bit = constp->width() - 1; bit >= 0; --bit) {
+        text += num.bitIsZ(bit) ? 'Z' : num.bitIsX(bit) ? 'X' : num.bitIs1(bit) ? '1' : '0';
+    }
+    return text;
+}
+
 //! to_string, to_bstring, to_ostring and to_hstring (IEEE 1076-2008 5.3.2.4, 16.4). A vector
 //! of known width gives a string of known length, one character per bit or per group of
 //! bits. An integer, Boolean or enumeration value has a text whose length depends on the
@@ -550,6 +561,26 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
     const int width = argp->width();
     const int digits = (width + group - 1) / group;
     const int pad = digits * group - width;
+    const char* const digitChars = "0123456789ABCDEF";
+    if (AstConst* const constp = foldStatic(argp)) {
+        std::string bits = logicTextOfConst(constp);
+        constp->deleteTree();
+        argp->deleteTree();
+        const bool extend = type.signing == VSigning::SIGNED || bits.front() == 'Z';
+        bits.insert(0, pad, extend ? bits.front() : '0');
+        std::string text;
+        for (size_t i = 0; i < bits.size(); i += group) {
+            const std::string digit = bits.substr(i, group);
+            if (digit == std::string(group, 'Z')) {
+                text += 'Z';
+            } else if (digit.find_first_of("XZ") != std::string::npos) {
+                text += 'X';
+            } else {
+                text += digitChars[std::stoi(digit, nullptr, 2)];
+            }
+        }
+        return makeStringConst(flp, text);
+    }
     AstNodeExpr* valuep = argp;
     if (pad > 0) {
         // The value extends to whole digits by its sign for a signed vector, else by zeros
@@ -575,7 +606,7 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
         // The character of a digit: a chain of compares against each value, the last one
         // being the remaining value
         const int values = 1 << group;
-        AstNodeExpr* charp = makeStringConst(flp, std::string(1, "0123456789ABCDEF"[values - 1]));
+        AstNodeExpr* charp = makeStringConst(flp, std::string(1, digitChars[values - 1]));
         for (int value = values - 2; value >= 0; --value) {
             V3Number num{flp, group, static_cast<uint32_t>(value)};
             AstConst* const valueConstp = new AstConst{flp, num};
@@ -583,7 +614,7 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
             AstNodeExpr* const eqp = new AstEq{flp, bitsp->cloneTree(false), valueConstp};
             eqp->dtypep(findBasic(flp, VBasicDTypeKwd::LOGIC));
             AstNodeExpr* const condp = new AstCond{
-                flp, eqp, makeStringConst(flp, std::string(1, "0123456789ABCDEF"[value])), charp};
+                flp, eqp, makeStringConst(flp, std::string(1, digitChars[value])), charp};
             condp->dtypep(charp->dtypep());
             charp = condp;
         }
@@ -598,10 +629,6 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
         }
     }
     valuep->deleteTree();
-    if (AstConst* const foldedp = foldStatic(resultp)) {
-        if (foldedp != resultp) resultp->deleteTree();
-        return foldedp;
-    }
     return resultp;
 }
 

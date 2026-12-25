@@ -2727,6 +2727,13 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
             if (!valuep) break;
             const bool boolean = type.typeName == "boolean";
+            AstConst* const constp = boolean ? nullptr : foldStatic(valuep);
+            if (constp) {
+                valuep->deleteTree();
+                fmt += "'" + logicTextOfConst(constp) + "'";
+                constp->deleteTree();
+                return true;
+            }
             const auto textOf = [&](const char* text) -> AstNodeExpr* {
                 AstNodeExpr* const stringp
                     = new AstCvtPackString{expr.flp, makeStringConst(expr.flp, text)};

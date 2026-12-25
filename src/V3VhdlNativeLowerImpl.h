@@ -2388,6 +2388,7 @@ bool isIndexRangeAttribute(const std::string& attribute);
 bool aggregateHasOthers(const Expr& expr);
 VType cloneArrayChain(const VType& type);
 std::string stringTextOfConst(AstConst* constp);
+std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(AstNode* nodep);
 AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);

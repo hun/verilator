@@ -93,6 +93,13 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
             unsupportedError(flp, "write of a bit value with a field width");
             return false;
         }
+        AstConst* const constp = conv == 'b' ? foldStatic(argp) : nullptr;
+        if (constp) {
+            argp->deleteTree();
+            fmt += logicTextOfConst(constp);
+            constp->deleteTree();
+            return true;
+        }
         if (field > 0) {
             fmt += std::string{left ? "%-" : "%"} + std::to_string(field) + conv;
         } else {
