@@ -1,3 +1,4 @@
-%Error: t/t_vhdl_subp_dup_bad.vhdl:18:12: VHDL: duplicate subprogram body for 'f'.
+%Error: t/t_vhdl_subp_dup_bad.vhdl:18:12: VHDL: duplicate subprogram body for 'f' (IEEE 1076-2008 12.3).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_subp_dup_bad.vhdl:23:13: VHDL: duplicate subprogram declaration for 'p' (IEEE 1076-2008 12.3).
 %Error: Exiting due to

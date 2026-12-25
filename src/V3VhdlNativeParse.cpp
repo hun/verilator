@@ -731,6 +731,10 @@ ExprP Parser::parseExp() {
     node->flp = m_cur.flp;
     node->text = "**";
     advance();
+    if (isId("abs") || isId("not")) {
+        error("'" + m_cur.text + "' after '**' needs parentheses (IEEE 1076-2008 9.1)");
+        return nullptr;
+    }
     ExprP rhsp = parseExp();  // Right associative
     if (!rhsp) return nullptr;
     node->a = std::move(lhsp);
@@ -2605,6 +2609,17 @@ void Parser::parseArchitecture(FileLine* flp) {
             parseConcurrentStatement(arch);
         }
     }
+    for (const ConfigSpec& spec : configSpecs) {
+        for (const std::unique_ptr<Concurrent>& stmtp : arch.stmts) {
+            if (stmtp->kind == Concurrent::INSTANCE && stmtp->entityInstantiation
+                && spec.labels.count(stmtp->instanceLabel)) {
+                error(spec.flp, "configuration specification names '" + stmtp->instanceLabel
+                                    + "', which does not instantiate a component "
+                                      "(IEEE 1076-2008 7.3.1)");
+                return;
+            }
+        }
+    }
     // `others` binds only the instances that no other specification named
     for (const ConfigSpec& spec : configSpecs) {
         if (!spec.others) applyConfigSpec(spec, arch.stmts);
@@ -3831,6 +3846,12 @@ void Parser::parsePackage(FileLine* flp, bool isBody) {
             {
                 const std::size_t before = pkg.subprograms.size();
                 parseSubprogramInto(pkg.subprograms);
+                if (!isBody && pkg.subprograms.size() > before && pkg.subprograms.back().hasBody) {
+                    error(pkg.subprograms.back().flp,
+                          "a package declaration cannot hold a subprogram body "
+                          "(IEEE 1076-2008 4.7)");
+                    return;
+                }
                 // A body of the package sees what the package declares, including the
                 // constants only the body declares
                 for (std::size_t i = before; i < pkg.subprograms.size(); ++i)

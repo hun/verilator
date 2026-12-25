@@ -3509,6 +3509,20 @@ AstNodeExpr* Lowering::lowerDynamicSlice(const Expr& expr, AstNodeExpr* basep,
     return selp;
 }
 
+//! Whether the declarations fix the direction of an object, rather than an actual or the
+//! value of a constant. A slice for another direction may then be in a branch that does not
+//! run, but is lowered.
+bool Lowering::hasOwnDirection(const Expr& object) const {
+    if (m_actualDirection || !m_inlineFrames.empty()) return false;
+    const Expr* namep = &object;
+    while (namep->kind == Expr::INDEX || namep->kind == Expr::SLICE
+           || namep->kind == Expr::SELECTED) {
+        namep = namep->a.get();
+    }
+    const auto it = m_scope.find(namep->text);
+    return namep->kind == Expr::NAME && it != m_scope.end() && !it->second.constant;
+}
+
 AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VType& baseType) {
     FileLine* const flp = expr.flp;
     if (!baseType.isVector()) {
@@ -3541,7 +3555,8 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         if (expr.args.size() == 1) {
             if (const VType* const markp = discreteRangeType(*expr.args[0])) {
                 if (markp->ascending != baseType.ascending) {
-                    flp->v3error("VHDL: slice direction does not match the array.");
+                    flp->v3error("VHDL: slice direction does not match the array "
+                                 "(IEEE 1076-2008 8.5).");
                     basep->deleteTree();
                     return nullptr;
                 }
@@ -3552,6 +3567,11 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
         }
         return lowerIndexChain(expr, basep, baseType);
     }
+    if (baseType.ascending == (expr.text == "downto") && hasOwnDirection(*expr.a)) {
+        flp->v3error("VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).");
+        basep->deleteTree();
+        return nullptr;
+    }
     int64_t hi = 0;
     int64_t lo = 0;
     if (staticSliceRange(expr, baseType, hi, lo)) {
@@ -3560,8 +3580,6 @@ AstNodeExpr* Lowering::lowerSel(const Expr& expr, AstNodeExpr* basep, const VTyp
             basep->deleteTree();
             return nullptr;
         }
-        // A literal range in the other direction stays the documented extension `t_vhdl_range`
-        // pins: its left bound is the most significant element
         return sliceOf(flp, basep, baseType, elemWidth, static_cast<int>(hi), static_cast<int>(lo),
                        expr.text != "downto");
     }

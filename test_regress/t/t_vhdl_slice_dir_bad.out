@@ -1,3 +1,8 @@
-%Error: t/t_vhdl_slice_dir_bad.vhdl:27:8: VHDL: slice direction does not match the array.
+%Error: t/t_vhdl_slice_dir_bad.vhdl:28:8: VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_slice_dir_bad.vhdl:29:8: VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).
+%Error: t/t_vhdl_slice_dir_bad.vhdl:30:3: VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).
+%Error: t/t_vhdl_slice_dir_bad.vhdl:31:3: VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).
+%Error: t/t_vhdl_slice_dir_bad.vhdl:35:10: VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).
+%Error: t/t_vhdl_slice_dir_bad.vhdl:37:5: VHDL: slice direction does not match the array (IEEE 1076-2008 8.5).
 %Error: Exiting due to

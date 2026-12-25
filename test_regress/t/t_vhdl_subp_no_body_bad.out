@@ -1,0 +1,4 @@
+%Error: t/t_vhdl_subp_no_body_bad.vhdl:11:13: VHDL: a declaration of subprogram 'q' has no body (IEEE 1076-2008 4.3).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_subp_no_body_bad.vhdl:30:12: VHDL: a declaration of subprogram 'g' has no body (IEEE 1076-2008 4.3).
+%Error: Exiting due to

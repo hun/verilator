@@ -643,6 +643,8 @@ class Lowering final {
     //! frontend could not fold: such a branch may never run, so a length mismatch in it is
     //! a run-time matter
     int m_unfoldedBranch = 0;
+    // Whether a port or generic of the unit takes its index range from the actual
+    bool m_actualDirection = false;
     int m_varSeq = 0;  // Disambiguates a process's own variables module-wide
     //! Active loop, with the flags its exit/next conditions latch
     struct LoopFrame final {
@@ -1726,6 +1728,7 @@ class Lowering final {
     bool sliceBound(const ExprP& expr, const std::string& prefix, const VType& baseType,
                     int64_t& out);
     bool staticSliceRange(const Expr& expr, const VType& baseType, int64_t& hi, int64_t& lo);
+    bool hasOwnDirection(const Expr& object) const;
     bool isNullSliceArg(const Expr& arg);
     AstNodeExpr* sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& baseType, int elemWidth,
                          int hi, int lo, bool ascending);
@@ -1993,6 +1996,7 @@ class Lowering final {
     //! when it is given, and are refused otherwise.
     bool lowerChoiceConsts(const std::vector<ExprP>& choices, AstNodeDType* dtp,
                            std::vector<AstConst*>& cops, WideRanges* wideOut = nullptr);
+    VType selectorType(const Expr& selector, AstNodeDType* dtp);
     //! Whether a choice list holds a range wider than can be expanded
     bool choiceListWide(const std::vector<ExprP>& choices);
     //! The condition that the selector is one of the constants or inside a wide range. The
@@ -2390,6 +2394,8 @@ VType cloneArrayChain(const VType& type);
 std::string stringTextOfConst(AstConst* constp);
 std::string logicTextOfConst(const AstConst* constp);
 bool astHasZ(AstNode* nodep);
+bool hasMetavalues(const VType& type);
+void errorCaseCoverage(FileLine* flp);
 AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
 bool selectedBits(AstVarRef* refp, int& lsb, int& width);
 bool homograph(const SubprogramDecl& lhs, const SubprogramDecl& rhs);

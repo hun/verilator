@@ -1,0 +1,7 @@
+%Error: t/t_vhdl_signal_target_bad.vhdl:17:5: VHDL: procedure 'set' outside a process assigns 'common', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_signal_target_bad.vhdl:38:11: VHDL: procedure 'drive' outside a process assigns 'x', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).
+%Error: t/t_vhdl_signal_target_bad.vhdl:33:7: VHDL: procedure 'nested' outside a process assigns 's', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).
+%Error: t/t_vhdl_signal_target_bad.vhdl:46:7: VHDL: target 's' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: t/t_vhdl_signal_target_bad.vhdl:51:21: VHDL: target 'y' of a signal assignment is not a signal (IEEE 1076-2008 10.5.2.1).
+%Error: Exiting due to

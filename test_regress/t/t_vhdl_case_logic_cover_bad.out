@@ -1,0 +1,8 @@
+%Error: t/t_vhdl_case_logic_cover_bad.vhdl:49:3: VHDL: selected assignment does not cover every value of its selector (IEEE 1076-2008 10.5.4, 10.9).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_case_logic_cover_bad.vhdl:25:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_logic_cover_bad.vhdl:34:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_logic_cover_bad.vhdl:54:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_logic_cover_bad.vhdl:58:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_logic_cover_bad.vhdl:43:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: Exiting due to

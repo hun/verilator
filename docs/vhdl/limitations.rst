@@ -405,6 +405,17 @@ Known limitations
   ``to_stdulogicvector`` and their ``to_slv``/``to_sulv`` aliases take a
   ``std_logic_vector`` or a natural.
 - PSL directives are skipped rather than checked.
+- Not every rule of the language is checked, so some illegal VHDL is accepted: a ``case?``
+  statement on ``std_logic`` that leaves out metavalues, a choice that is not locally static
+  or not as long as the selector,
+  an attribute of a scalar object such as ``count'high`` (legal only since VHDL-2019), a
+  component or subprogram with the name of a signal of the same region, and an attribute
+  specification of a name that does not exist. A slice against the direction of its array
+  is reported for a signal or variable, but not in a subprogram, for a constant, or in an
+  entity with a port or a generic whose index range is that of the actual: the direction may
+  be another one there, with the slice in a branch that does not run. The body of a
+  subprogram that is not called is only checked for its syntax and the targets of its signal
+  assignments.
 - Visibility is enforced for the types of the IEEE packages only. The
   subprograms of those packages are not checked, so ``to_integer`` is
   accepted without ``use ieee.numeric_std.all``, and a missing

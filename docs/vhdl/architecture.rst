@@ -112,6 +112,11 @@ lowered value:
   name); the element designator is its own sensitivity item, so the process
   runs on that element's events and not on another element's (11.3).
 
+``checkLibrary`` then walks the parsed units, as a subprogram that is never called is not
+lowered: each subprogram declaration needs a body (4.3), the target of a signal assignment
+in a subprogram is not a formal of another class (10.5.2.1), and a procedure outside a
+process assigns only signal formals, its own or a parent's (10.5.2.2).
+
 -----------
 Elaboration
 -----------
@@ -230,9 +235,9 @@ as it lowers: a value covered twice (an overlapping range is one), a second
 ``others`` arm, and a list without ``others`` that does not cover every value
 the selector can take are reported (IEEE 1076-2008 10.9, 10.5.4). Coverage is
 computed from the lowered constants: an enumeration's literals, both values of
-a scalar, or every two-state combination of a vector up to 16 bits. A
-``std_logic`` selector therefore needs no ``others`` here, although VHDL
-requires one.
+a bit, or every combination of a bit vector up to 16 bits. A ``std_logic`` selector,
+or an array of it, always needs ``others``, as its metavalues are not modelled as
+choices.
 
 **Concurrent statements.** ``emitConcurrent`` lowers each statement into the
 module. An instantiation either drives the entity's base module or, when it

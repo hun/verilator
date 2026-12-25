@@ -514,6 +514,31 @@ bool Lowering::addChoiceValues(const std::vector<AstConst*>& cops, ChoiceCover& 
     return ok;
 }
 
+//! Whether a type is std_logic or an array of it. Its values other than '0' and '1' are not
+//! modelled, so only `others` can cover them in a choice list.
+bool hasMetavalues(const VType& type) {
+    if (type.kind == VType::ARRAY) return type.elemp && hasMetavalues(*type.elemp);
+    if (type.typeName.empty()) return false;  // Only the packed form is known
+    if (type.kind == VType::VECTOR) return type.width > 0 && type.kwd == VBasicDTypeKwd::LOGIC;
+    return type.kind == VType::LOGIC && type.typeName != "boolean";
+}
+
+//! The type of a case or selected assignment's selector, without a name when only its packed
+//! form is known, which does not tell a Boolean from std_logic
+VType Lowering::selectorType(const Expr& selector, AstNodeDType* dtp) {
+    VType type;
+    if (!actualType(selector, type)) {
+        type = typeOfDType(dtp);
+        type.typeName.clear();
+    }
+    return type;
+}
+
+void errorCaseCoverage(FileLine* flp) {
+    flp->v3error("VHDL: case statement does not cover every value of its selector "
+                 "(IEEE 1076-2008 10.9).");
+}
+
 bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
                                const ChoiceCover& covered) const {
     VType enumType;
@@ -538,6 +563,7 @@ bool Lowering::choicesComplete(AstNodeDType* selDtp, const VType& selType,
         }
         return next > selType.intHigh;
     }
+    if (hasMetavalues(selType)) return false;
     if (selType.isVector() && selType.width > 0) type = selType;
     if (type.kind == VType::LOGIC || type.kind == VType::BIT) {
         return covered.count(0) && covered.count(1);
@@ -646,9 +672,7 @@ AstNodeStmt* Lowering::lowerSelected(const Concurrent& conc) {
     }
     ctx.targetType = typeOfTarget(*conc.target, ctx.lhsp);
     ctx.selDtp = ctx.selectorp->dtypep();
-    if (!actualType(*conc.selector, ctx.selectorType)) {
-        ctx.selectorType = typeOfDType(ctx.selDtp);
-    }
+    ctx.selectorType = selectorType(*conc.selector, ctx.selDtp);
     for (const auto& choice : conc.choices) {
         for (const ExprP& choicep : choice.first) {
             if (choicep->kind == Expr::STRING_LIT || choicep->kind == Expr::BITS_LIT) {
@@ -1322,8 +1346,7 @@ AstNodeStmt* Lowering::lowerCaseRanges(const Stmt& stmt, AstNodeExpr* selectorp,
             next = std::max(next, interval.second + 1);
         }
         if (next <= selType.intHigh) {
-            flp->v3error("VHDL: case statement does not cover every value of its selector "
-                         "(IEEE 1076-2008 10.9).");
+            errorCaseCoverage(flp);
             bad = true;
         }
     }
@@ -1352,8 +1375,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     if (!selectorp) return nullptr;
     AstNodeDType* const selDtp = selectorp->dtypep();
-    VType selType;
-    if (!actualType(*stmt.selector, selType)) selType = typeOfDType(selDtp);
+    const VType selType = selectorType(*stmt.selector, selDtp);
     if (!discreteSelectorType(selType)) {
         flp->v3error("VHDL: case selector is not discrete (IEEE 1076-2008 10.9).");
         selectorp->deleteTree();
@@ -1419,8 +1441,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
         return nullptr;
     }
     if (!bad && !currentp && !choicesComplete(selDtp, selType, covered)) {
-        flp->v3error("VHDL: case statement does not cover every value of its selector "
-                     "(IEEE 1076-2008 10.9).");
+        errorCaseCoverage(flp);
         bad = true;
     }
     if (bad) {

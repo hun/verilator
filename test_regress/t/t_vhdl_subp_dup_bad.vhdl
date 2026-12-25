@@ -19,6 +19,14 @@ architecture rtl of t is
   begin
     return x + 1;
   end function f;
+  procedure p(a : in integer);
+  procedure p(b : in integer);
+  procedure p(a : in integer) is
+  begin
+  end procedure p;
+  procedure p(b : in boolean) is
+  begin
+  end procedure p;
 begin
   y <= f(1);
 end;

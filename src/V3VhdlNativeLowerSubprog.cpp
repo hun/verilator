@@ -87,13 +87,15 @@ void Lowering::registerSubprograms(const std::vector<SubprogramDecl>& decls, int
         declareName(decl.name, true);
         if (part >= 0 || frame >= 0) eraseObject(decl.name);
         std::vector<SubprogramRef>& refs = m_subprograms[decl.name];
-        // A specification and its completing body are one subprogram; two bodies of one
+        // A specification and its completing body are one subprogram; two of either in one
         // declarative region are not, while an inner region hides the outer one
-        if (decl.hasBody && std::any_of(refs.begin(), refs.end(), [&](const SubprogramRef& ref) {
-                return !ref.imported && ref.declp->hasBody && ref.part == part
+        if (std::any_of(refs.begin(), refs.end(), [&](const SubprogramRef& ref) {
+                return !ref.imported && ref.declp->hasBody == decl.hasBody && ref.part == part
                        && ref.frame == frame && homograph(*ref.declp, decl);
             })) {
-            decl.flp->v3error("VHDL: duplicate subprogram body for '" + decl.spelling + "'.");
+            decl.flp->v3error(std::string{"VHDL: duplicate subprogram "}
+                              + (decl.hasBody ? "body" : "declaration") + " for '" + decl.spelling
+                              + "' (IEEE 1076-2008 12.3).");
             continue;
         }
         // A declaration of this unit hides an imported one of the same profile; the
@@ -604,11 +606,14 @@ bool Lowering::actualTypeUnary(const Expr& expr, VType& out) const {
 bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
     const std::string& op = expr.text;
     if (op == "?=" || op == "?/=" || op == "?<" || op == "?<=" || op == "?>" || op == "?>=") {
-        // A matching operator returns the operand's element type (std_ulogic here), not
+        // A matching operator returns the operand's element type, bit or std_ulogic, not
         // boolean (IEEE 1076-2008 9.2.3)
+        VType operand;
+        const bool bits = (actualType(*expr.a, operand) || actualType(*expr.b, operand))
+                          && (operand.kind == VType::BIT || operand.kwd == VBasicDTypeKwd::BIT);
         out = VType{};
-        out.kind = VType::LOGIC;
-        out.typeName = "std_ulogic";
+        out.kind = bits ? VType::BIT : VType::LOGIC;
+        out.typeName = bits ? "bit" : "std_ulogic";
         return true;
     }
     bool decided = false;
@@ -1845,6 +1850,13 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             = lvalueFormals
               && (formalp->mode != PortMode::IN || formalp->cls == FormalDecl::VARIABLE);
         const Expr& actual = *call.args[i];
+        if (formalp->cls == FormalDecl::SIGNAL
+            && (actual.kind == Expr::BINARY || actual.kind == Expr::UNARY
+                || actual.kind == Expr::CHAR_LIT || actual.kind == Expr::BITS_LIT)) {
+            actual.flp->v3error("VHDL: actual of signal parameter '" + formalName
+                                + "' is not the name of a signal (IEEE 1076-2008 4.2.2.1).");
+            return false;
+        }
         VType formalType;
         const std::string& formalMark = formalp->type.mark;
         const bool predefinedUnconstrained = isPredefinedUnconstrained(formalp->type);
@@ -3250,9 +3262,7 @@ bool Lowering::evalMergedCase(const Stmt& stmt, InlineEnv& env, int depth) {
     m_inlinep = &env;
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     VType selType;
-    if (selectorp && !actualType(*stmt.selector, selType)) {
-        selType = typeOfDType(selectorp->dtypep());
-    }
+    if (selectorp) selType = selectorType(*stmt.selector, selectorp->dtypep());
     m_inlinep = savedInlinep;
     if (!selectorp) return false;
     AstConst* const selConstp = foldStatic(selectorp);
@@ -3324,6 +3334,9 @@ bool Lowering::evalMergedCase(const Stmt& stmt, InlineEnv& env, int depth) {
             defaultEnv = std::move(arms.back().env);
             arms.back().condp->deleteTree();
             arms.pop_back();
+        } else if (hasMetavalues(selType)) {
+            errorCaseCoverage(stmt.flp);
+            ok = false;
         } else {
             defaultEnv = cloneInlineEnv(env);
         }
@@ -3452,8 +3465,7 @@ AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
                                     const InlineCont* exitContp, int depth) {
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     if (!selectorp) return nullptr;
-    VType selType;
-    if (!actualType(*stmt.selector, selType)) selType = typeOfDType(selectorp->dtypep());
+    const VType selType = selectorType(*stmt.selector, selectorp->dtypep());
     // A selector that folds to a constant picks which arm runs, so the others need no value
     AstConst* const selConstp = foldStatic(selectorp);
     const bool known = selConstp && !selConstp->num().isFourState();
@@ -3535,8 +3547,14 @@ AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
             break;
         }
     }
+    if (!resultp && !known && hasMetavalues(selType)
+        && std::all_of(branches.begin(), branches.end(),
+                       [](const Branch& branch) { return branch.condp; })) {
+        errorCaseCoverage(stmt.flp);
+        bad = true;
+    }
     if (!resultp) {
-        if (known) {
+        if (known || bad) {
             cleanup();
             selectorp->deleteTree();
             return nullptr;  // The arm that runs has no value on its path
@@ -4433,6 +4451,12 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
         alt.bodyp = lowerProcChainWithTail(item.second, tail, altFalls);
         fallsThroughp = fallsThroughp || altFalls;
         alternatives.push_back(std::move(alt));
+    }
+    if (!failed && hasMetavalues(selectorType(*stmt.selector, selectorp->dtypep()))
+        && std::none_of(alternatives.begin(), alternatives.end(),
+                        [](const Alternative& alt) { return alt.cops.empty(); })) {
+        errorCaseCoverage(flp);
+        failed = true;
     }
     if (failed) {
         for (Alternative& alt : alternatives) {

@@ -28,7 +28,7 @@ architecture rtl of top is
   constant c : integer := 1;
   constant rc : r := (b => '0');
   constant v : bit_vector(3 downto 0) := "0000";
-  constant e : bit_vector(1 downto 0) := v(2 to 1);
+  constant e : bit_vector(1 downto 0) := v(1 downto 2);
   constant n1 : bit_vector(1 downto 0) := v(nosuch'range);
   constant k1 : integer := p.nosuch;
   alias a : bit is a;

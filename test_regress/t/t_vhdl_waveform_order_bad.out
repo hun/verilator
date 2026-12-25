@@ -1,0 +1,5 @@
+%Error: t/t_vhdl_waveform_order_bad.vhdl:15:30: VHDL: waveform element is not later than the one before it (IEEE 1076-2008 10.5.2.2).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_waveform_order_bad.vhdl:16:24: VHDL: waveform element is not later than the one before it (IEEE 1076-2008 10.5.2.2).
+%Error: t/t_vhdl_waveform_order_bad.vhdl:17:22: VHDL: waveform element is not later than the one before it (IEEE 1076-2008 10.5.2.2).
+%Error: Exiting due to

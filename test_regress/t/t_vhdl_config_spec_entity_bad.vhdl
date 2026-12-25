@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: slice assignment against the array direction
+-- DESCRIPTION: Verilator: VHDL configuration specification of an entity instance
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3,
@@ -6,16 +6,20 @@
 -- SPDX-FileCopyrightText: 2026 Wilson Snyder
 -- SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
--- The slice direction differs from the array direction and its bounds are run-time values.
+entity sub is
+end entity;
+
+architecture rtl of sub is
+begin
+end architecture;
 
 entity t is
-  port (o : out bit);
-end entity t;
+end entity;
 
 architecture rtl of t is
-  signal s : bit_vector(0 to 7);
-  signal i, j : natural := 3;
+  component sub is
+  end component;
+  for u : sub use entity work.sub(rtl);
 begin
-  s(i downto j) <= "101";
-  o <= s(0);
-end architecture rtl;
+  u : entity work.sub;
+end architecture;

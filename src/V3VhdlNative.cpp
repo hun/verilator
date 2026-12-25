@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -610,6 +611,132 @@ void finishElaboration(EmitContext& ctx) {
     }
 }
 
+//######################################################################
+// Rules on subprograms, checked on the syntax tree as a body that is not called is not lowered
+
+using SubprogramNest = std::vector<const vhdlnative::SubprogramDecl*>;  // Innermost last
+
+//! Check the target of a signal assignment in a subprogram
+void checkSignalTarget(const vhdlnative::Expr& target, const SubprogramNest& nest,
+                       bool inProcess) {
+    using vhdlnative::Expr;
+    if (target.kind == Expr::AGG_POSITIONAL || target.kind == Expr::AGG_NAMED) {
+        for (const auto& argp : target.args) checkSignalTarget(*argp, nest, inProcess);
+        return;
+    }
+    const Expr* namep = &target;
+    while (namep->kind == Expr::INDEX || namep->kind == Expr::SLICE
+           || namep->kind == Expr::SELECTED) {
+        namep = namep->a.get();
+    }
+    if (namep->kind != Expr::NAME) return;
+    for (auto it = nest.rbegin(); it != nest.rend(); ++it) {
+        if ((*it)->name == namep->text) return;  // An expanded name of a formal
+        for (const vhdlnative::AliasDecl& alias : (*it)->aliases) {
+            if (alias.name == namep->text) return;  // May rename a formal
+        }
+        for (const vhdlnative::FormalDecl& formal : (*it)->formals) {
+            for (const auto& name : formal.names) {
+                if (name.first != namep->text) continue;
+                if (formal.cls != vhdlnative::FormalDecl::SIGNAL) {
+                    target.flp->v3error("VHDL: target '" + namep->spelling
+                                        + "' of a signal assignment is not a signal "
+                                          "(IEEE 1076-2008 10.5.2.1).");
+                }
+                return;
+            }
+        }
+    }
+    const vhdlnative::SubprogramDecl& subp = *nest.back();
+    if (inProcess || subp.kind != vhdlnative::SubprogramDecl::PROCEDURE) return;
+    target.flp->v3error("VHDL: procedure '" + subp.spelling + "' outside a process assigns '"
+                        + namep->spelling
+                        + "', which is not its formal parameter (IEEE 1076-2008 10.5.2.2).");
+}
+
+void checkSignalTargets(const std::vector<vhdlnative::StmtP>& stmts, const SubprogramNest& nest,
+                        bool inProcess) {
+    for (const vhdlnative::StmtP& stmtp : stmts) {
+        if (!stmtp) continue;
+        if (stmtp->kind == vhdlnative::Stmt::ASSIGN
+            && stmtp->force == vhdlnative::Stmt::FORCE_NONE) {
+            checkSignalTarget(*stmtp->target, nest, inProcess);
+        }
+        checkSignalTargets(stmtp->body, nest, inProcess);
+        for (const auto& branch : stmtp->branches) {
+            checkSignalTargets(branch.second, nest, inProcess);
+        }
+        for (const auto& item : stmtp->caseItems) {
+            checkSignalTargets(item.second, nest, inProcess);
+        }
+    }
+}
+
+//! Check that a declarative part, continued by `bodyp` for a package, has a body for each
+//! subprogram it declares. Counting them by name finds a missing one whatever the profiles.
+void checkBodies(const std::vector<vhdlnative::SubprogramDecl>& subps,
+                 const std::vector<vhdlnative::SubprogramDecl>* bodyp) {
+    std::map<std::string, int> bodies;  // Name -> bodies less declarations
+    for (const vhdlnative::SubprogramDecl& subp : subps) bodies[subp.name] += subp.hasBody * 2 - 1;
+    if (bodyp) {
+        for (const vhdlnative::SubprogramDecl& subp : *bodyp) {
+            bodies[subp.name] += subp.hasBody * 2 - 1;
+        }
+    }
+    for (const vhdlnative::SubprogramDecl& subp : subps) {
+        if (subp.hasBody || bodies[subp.name] >= 0) continue;
+        subp.flp->v3error("VHDL: a declaration of subprogram '" + subp.spelling
+                          + "' has no body (IEEE 1076-2008 4.3).");
+        bodies[subp.name] = 0;
+    }
+}
+
+void checkSubprograms(const std::vector<vhdlnative::SubprogramDecl>& subps, bool inProcess,
+                      const SubprogramNest& outer = {}) {
+    for (const vhdlnative::SubprogramDecl& subp : subps) {
+        SubprogramNest nest = outer;
+        nest.push_back(&subp);
+        checkSignalTargets(subp.body, nest, inProcess);
+        checkSubprograms(subp.subprograms, inProcess, nest);
+    }
+}
+
+void checkConcurrents(const std::vector<std::unique_ptr<vhdlnative::Concurrent>>& stmts) {
+    for (const std::unique_ptr<vhdlnative::Concurrent>& stmtp : stmts) {
+        if (!stmtp) continue;
+        if (stmtp->process) checkSubprograms(stmtp->process->subprograms, true);
+        checkSubprograms(stmtp->subprograms, false);
+        checkConcurrents(stmtp->body);
+        for (const vhdlnative::GenBranch& branch : stmtp->branches) {
+            checkConcurrents(branch.stmts);
+        }
+    }
+}
+
+void checkLibrary(const vhdlnative::DesignLibrary& library) {
+    std::map<std::string, const vhdlnative::PackageUnit*> specs;
+    for (const vhdlnative::PackageUnit& pkg : library.packages) {
+        if (!pkg.isBody) specs.emplace(pkg.name, &pkg);
+    }
+    for (const vhdlnative::PackageUnit& pkg : library.packages) {
+        checkSubprograms(pkg.subprograms, false);
+        const auto it = specs.find(pkg.name);
+        if (pkg.isBody && it != specs.end()) {
+            checkBodies(it->second->subprograms, &pkg.subprograms);
+        }
+    }
+    // The body of a subprogram that an entity declares may be in its architecture
+    for (const vhdlnative::EntityUnit& entity : library.entities) {
+        checkSubprograms(entity.subprograms, false);
+        checkConcurrents(entity.stmts);
+    }
+    for (const vhdlnative::Architecture& arch : library.archs) {
+        checkBodies(arch.subprograms, nullptr);
+        checkSubprograms(arch.subprograms, false);
+        checkConcurrents(arch.stmts);
+    }
+}
+
 }  // namespace
 
 void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& files) {
@@ -619,6 +746,7 @@ void V3VhdlNative::emit(AstNetlist* rootp, const std::vector<V3VhdlNativeFile>& 
     // A parse error may have dropped design units, so elaboration would report spurious
     // missing-architecture and unknown-entity errors on top of the real diagnostic
     if (V3Error::errorCount() != errorsBefore) return;
+    checkLibrary(ctx.library);
     expandContexts(ctx.library);
 
     ctx.archByEntity = resolveArchitectures(ctx.library);

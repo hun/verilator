@@ -1305,6 +1305,13 @@ bool Lowering::emit(const EntityUnit& entity, const Architecture& arch, AstModul
     if (!emitPrelude(entity, arch, bindingsp)) return false;
     emitEntityDecls(entity, arch);
     emitPorts(entity, portBoundsp);
+    m_actualDirection = portBoundsp
+                        || std::any_of(entity.generics.begin(), entity.generics.end(),
+                                       [this](const GenericDecl& gen) {
+                                           const auto it = m_constTypes.find(gen.names[0].first);
+                                           return !gen.type.hasRange && it != m_constTypes.end()
+                                                  && it->second.isVector();
+                                       });
     emitArchitectureDecls(arch);
 
     // Subprograms of the declarative part capture the module scope as it stands here
@@ -3592,6 +3599,20 @@ void Lowering::emitDelayedOnce(const Concurrent& stmt, const VType& ltype, AstNo
 
 void Lowering::emitConcurrentWaveform(const Concurrent& stmt, const VType& ltype,
                                       AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
+    int64_t previous = 0;
+    if (stmt.delay) evalInt(*stmt.delay, previous);
+    for (const auto& element : stmt.waveform) {
+        int64_t fs = 0;
+        if (element.second && !evalInt(*element.second, fs)) break;
+        if (fs <= previous) {
+            element.first->flp->v3error("VHDL: waveform element is not later than the one before "
+                                        "it (IEEE 1076-2008 10.5.2.2).");
+            lhsp->deleteTree();
+            rhsp->deleteTree();
+            return;
+        }
+        previous = fs;
+    }
     if (concurrentRunsOnce(stmt)) {
         emitDelayedOnce(stmt, ltype, lhsp, rhsp);
         return;
