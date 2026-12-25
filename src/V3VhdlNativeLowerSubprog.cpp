@@ -748,7 +748,13 @@ bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
     }
     if (aType.isVector() && bType.isVector()) {
         out = aType;
-        out.width = op == "*" ? aType.width + bType.width : std::max(aType.width, bType.width);
+        if (op == "*") {
+            out.width = aType.width + bType.width;
+        } else if (op == "mod" || op == "rem") {
+            out.width = bType.width;
+        } else if (op != "/") {
+            out.width = std::max(aType.width, bType.width);
+        }
         out.dtp = nullptr;
         if (aType.typeName != bType.typeName) out.typeName.clear();
         return true;
@@ -758,6 +764,14 @@ bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
 
 //! Type a name designator, including a bare call or a previously lowered constant
 bool Lowering::actualTypeName(const Expr& expr, VType& out) const {
+    // A formal of a function being folded hides the caller's names
+    if (expr.kind == Expr::NAME && !m_pureCalls.empty()) {
+        for (const FormalDecl& formal : m_pureCalls.back().subp->formals) {
+            for (const auto& name : formal.names) {
+                if (name.first == expr.text) return formalType(formal.type, out);
+            }
+        }
+    }
     if (typeOfDesignator(expr, out)) return true;
     if (expr.kind != Expr::NAME) return false;
     if (m_subprograms.count(expr.text)) {
@@ -1670,6 +1684,15 @@ bool Lowering::bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub
             }
         }
         if (haveFormalType) ctxp = &formalType;
+        // A literal's characters do not say what it is: the formal does
+        if (predefinedUnconstrained && actual.kind == Expr::BITS_LIT && !actual.bits.empty()) {
+            formalType
+                = sizedLiteralType(actual.flp, formalMark, static_cast<int>(actual.bits.size()));
+            ctxp = &formalType;
+        } else if (formalMark == "string" && !haveFormalType) {
+            formalType = stringType(actual.flp, 0);
+            ctxp = &formalType;
+        }
         // An empty literal is the null string, with the value an empty string generic has
         const bool nullString = formalMark == "string" && !asLvalue
                                 && actual.kind == Expr::STRING_LIT && actual.spelling.empty();

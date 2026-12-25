@@ -1014,6 +1014,28 @@ class Lowering final {
         return resultp;
     }
 
+    //! numeric_std's signed resize to a narrower width: the sign bit over the low bits
+    static AstNodeExpr* signedNarrow(FileLine* flp, AstNodeExpr* exprp, const VType& to) {
+        AstNodeExpr* resultp = new AstSel{flp, exprp, exprp->width() - 1, 1};
+        if (to.width > 1) {
+            AstSel* const lowp = new AstSel{flp, exprp->cloneTree(false), 0, to.width - 1};
+            resultp = new AstConcat{flp, resultp, lowp};
+        }
+        resultp->dtypep(to.dtp);
+        AstSigned* const signedp = new AstSigned{flp, resultp};
+        signedp->dtypep(to.dtp);
+        return signedp;
+    }
+    //! Whether a numeric vector of this type can hold the value
+    static bool fitsVector(int64_t value, const VType& type) {
+        int bits = type.width;
+        if (type.signing == VSigning::SIGNED) {
+            --bits;
+            if (value < 0) value = ~value;
+        }
+        return value >= 0 && (bits >= 63 || (value >> bits) == 0);
+    }
+
     //! A selected element or field of a packed value: a real holds the bits of its double
     static AstNodeExpr* packedElementValue(FileLine* flp, AstNodeExpr* selp, const VType& elem) {
         if (elem.kind != VType::REAL) {
@@ -1451,6 +1473,17 @@ class Lowering final {
         return type;
     }
 
+    //! The type a bit string gives an unconstrained vector mark: its bounds run up from the
+    //! left of the natural index subtype (IEEE 1076-2008 9.3.2)
+    VType sizedLiteralType(FileLine* flp, const std::string& mark, int width) {
+        VType type = literalVectorType(flp, mark, width);
+        type.left = 0;
+        type.right = width - 1;
+        type.ascending = true;
+        type.dtp = findVector(flp, type.kwd, type.signing, type.left, type.right, true);
+        return type;
+    }
+
     //! Whether an expression contains a real literal, so its value is a real
     static bool hasRealLiteral(const Expr& expr) {
         if (expr.kind == Expr::REAL_LIT) return true;
@@ -1588,7 +1621,7 @@ class Lowering final {
     AstNodeExpr* foldRealRelation(FileLine* flp, const Expr& expr, const std::string& op);
     bool isCharacterArrayOperand(const Expr& other);
     bool lowerBinaryOperands(const Expr& expr, const std::string& op, bool logicalOp,
-                             BinaryOperands& ops);
+                             const VType* contextp, BinaryOperands& ops);
     AstNodeExpr* lowerMatchingRelation(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
     void reconcileRelationOperands(FileLine* flp, const Expr& expr, BinaryOperands& ops);
@@ -1604,6 +1637,8 @@ class Lowering final {
     AstNodeExpr* lowerPowerBinary(FileLine* flp, const Expr& expr, BinaryOperands& ops);
     AstNodeExpr* lowerIntArithmetic(FileLine* flp, const Expr& expr, const std::string& op,
                                     BinaryOperands& ops);
+    AstNodeExpr* narrowSignedQuotient(FileLine* flp, AstDivS* quotp, bool intOnLeft,
+                                      const VType& to);
     AstNodeExpr* lowerVectorArithmetic(FileLine* flp, const Expr& expr, const std::string& op,
                                        BinaryOperands& ops);
     AstNodeExpr* lowerBinary(const Expr& expr, const VType* contextp);

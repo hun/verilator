@@ -639,6 +639,21 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
         double rhs = 0.0;
         if (!evalReal(*expr.a, lhs) || !evalReal(*expr.b, rhs)) return false;
         const std::string& op = expr.text;
+        // Two integers divide as integers inside a real expression too, as in `real(7/2)`.
+        // A physical literal counts: its value here is the integer number of base units
+        const auto isInteger = [this](const Expr& operand, const auto& self) -> bool {
+            if (operand.kind == Expr::PHYS_LIT) return true;
+            if (operand.kind == Expr::PAREN || operand.kind == Expr::UNARY) {
+                return self(*operand.a, self);
+            }
+            if (operand.kind == Expr::BINARY) {
+                return self(*operand.a, self) && self(*operand.b, self);
+            }
+            VType type;
+            return actualType(operand, type) && type.isInt();
+        };
+        const auto integers
+            = [&] { return isInteger(*expr.a, isInteger) && isInteger(*expr.b, isInteger); };
         if (op == "+") {
             value = lhs + rhs;
         } else if (op == "-") {
@@ -647,10 +662,13 @@ bool Lowering::evalReal(const Expr& expr, double& value) const {
             value = lhs * rhs;
         } else if (op == "/") {
             if (rhs == 0.0) return false;
-            value = lhs / rhs;
+            value = integers() ? std::trunc(lhs / rhs) : lhs / rhs;
         } else if (op == "mod") {
             if (rhs == 0.0) return false;
             value = lhs - rhs * std::floor(lhs / rhs);
+        } else if (op == "rem" && integers()) {
+            if (rhs == 0.0) return false;
+            value = std::fmod(lhs, rhs);
         } else if (op == "**") {
             value = std::pow(lhs, rhs);
         } else {

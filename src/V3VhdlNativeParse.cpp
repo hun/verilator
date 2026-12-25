@@ -980,6 +980,9 @@ ExprP Parser::parseDesignator() {
     node->flp = nameTok.flp;
     node->text = nameTok.text;
     node->spelling = nameTok.spelling;
+    // An actual or a qualified operand has its own type, even inside a report message
+    VL_RESTORER(m_stringContext);
+    m_stringContext = 0;
     while (true) {
         if (isSym("'")) {
             advance();

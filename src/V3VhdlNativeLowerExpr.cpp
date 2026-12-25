@@ -221,6 +221,11 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
         m_exprTypes[&expr] = LoweredType{valuep, nullType};
         return valuep;
     }
+    if (nullOperandp->kind == Expr::BITS_LIT && builtinVector) {
+        const VType type
+            = sizedLiteralType(flp, expr.text, static_cast<int>(nullOperandp->bits.size()));
+        return lowerExpr(*nullOperandp, &type);
+    }
     const bool aggregateOperand
         = expr.a->kind == Expr::AGG_POSITIONAL || expr.a->kind == Expr::AGG_NAMED;
     const auto unconstrainedRecord = [](const VType& type) {
@@ -957,7 +962,7 @@ bool Lowering::isCharacterArrayOperand(const Expr& other) {
 }
 
 bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool logicalOp,
-                                   BinaryOperands& ops) {
+                                   const VType* contextp, BinaryOperands& ops) {
     // Lower the side that is not a bare character literal first; a bare character
     // literal in the other slot then adopts that operand's type, so `inp >= 'a'`
     // compares character codes instead of mistaking `'a'` for a logic value.
@@ -967,7 +972,13 @@ bool Lowering::lowerBinaryOperands(const Expr& expr, const std::string& op, bool
     const bool bChar = expr.b && expr.b->kind == Expr::CHAR_LIT;
     const bool aEnumLit = expr.a && expr.a->kind == Expr::NAME && m_enumConsts.count(expr.a->text);
     const bool bEnumLit = expr.b && expr.b->kind == Expr::NAME && m_enumConsts.count(expr.b->text);
-    if (bChar && !aChar) {
+    if (op == "&" && contextp && contextp->typeName == "string") {
+        // Literals in a string concatenation are characters, whatever they spell
+        const VType oneChar = stringType(expr.flp, 1);
+        lp = lowerExpr(*expr.a, aChar ? &oneChar : contextp);
+        if (!lp) return false;
+        rp = lowerExpr(*expr.b, bChar ? &oneChar : contextp);
+    } else if (bChar && !aChar) {
         lp = lowerExpr(*expr.a, nullptr);
         if (!lp) return false;
         const VType lctx = typeOfDType(lp->dtypep());
@@ -1132,15 +1143,12 @@ void Lowering::reconcileRelationOperands(FileLine* flp, const Expr& expr, Binary
     VType& lt = ops.lt;
     VType& rt = ops.rt;
     if (lt.isInt() != rt.isInt()) {
-        // numeric_std/std_logic_arith compare a vector with an integer of the same
-        // value by converting the integer to the vector's type: fold a static integer
-        // to a constant, or resize a dynamic one exactly as the arithmetic path does
         const bool lhsInt = lt.isInt();
         const VType& vectorT = lhsInt ? rt : lt;
-        // std_logic_arith compares an unsigned operand as a signed value one bit
-        // wider, so a negative integer is less than every unsigned value instead of
-        // matching its two's-complement bit pattern
-        if (m_stdLogicArith && vectorT.isVector() && vectorT.signing == VSigning::UNSIGNED) {
+        // std_logic_arith and std_logic_unsigned compare an unsigned operand with an
+        // integer as signed values one bit wider, truncating the integer to that
+        if ((m_stdLogicArith && vectorT.isVector() && vectorT.signing == VSigning::UNSIGNED)
+            || (m_stdLogicUnsigned && isUnsignedLogicVector(vectorT))) {
             const VType arithType
                 = vectorType(flp, vectorT.kwd, VSigning::SIGNED, vectorT.width + 1);
             lp = resizeExpr(lp, arithType, flp);
@@ -1149,14 +1157,37 @@ void Lowering::reconcileRelationOperands(FileLine* flp, const Expr& expr, Binary
             rt = arithType;
         } else {
             AstNodeExpr*& intOperand = lhsInt ? lp : rp;
+            AstNodeExpr*& vectorp = lhsInt ? rp : lp;
             int64_t value = 0;
-            if (evalInt(lhsInt ? *expr.a : *expr.b, value)) {
-                intOperand->deleteTree();
-                intOperand = makeVectorConst(flp, vectorT, value);
+            const bool isStatic = evalInt(lhsInt ? *expr.a : *expr.b, value);
+            // std_logic_arith and std_logic_signed truncate the integer to the vector
+            const bool truncates = !vectorT.isVector() || isSignedLogicVector(vectorT)
+                                   || (m_stdLogicArith && vectorT.signing != VSigning::NOSIGN);
+            if (!truncates && !(isStatic && fitsVector(value, vectorT))) {
+                // numeric_std compares by value, so both sides must hold either operand
+                const bool sign = vectorT.signing == VSigning::SIGNED;
+                const VType wide
+                    = vectorType(flp, vectorT.kwd, VSigning::SIGNED,
+                                 std::max(vectorT.width + (sign ? 0 : 1), intOperand->width()));
+                vectorp
+                    = sign ? signExtendExpr(vectorp, wide, flp) : resizeExpr(vectorp, wide, flp);
+                intOperand = signExtendExpr(intOperand, wide, flp);
+                // The width pass only keeps a signed comparison when its operands are signed
+                lp = new AstSigned{flp, lp};
+                lp->dtypep(wide.dtp);
+                rp = new AstSigned{flp, rp};
+                rp->dtypep(wide.dtp);
+                lt = wide;
+                rt = wide;
             } else {
-                intOperand = resizeExpr(intOperand, vectorT, flp);
+                if (isStatic) {
+                    intOperand->deleteTree();
+                    intOperand = makeVectorConst(flp, vectorT, value);
+                } else {
+                    intOperand = resizeExpr(intOperand, vectorT, flp);
+                }
+                (lhsInt ? lt : rt) = vectorT;
             }
-            (lhsInt ? lt : rt) = vectorT;
         }
     } else if (m_stdLogicArith && lt.isVector() && rt.isVector() && lt.signing != VSigning::NOSIGN
                && rt.signing != VSigning::NOSIGN && lt.isSigned() != rt.isSigned()) {
@@ -1773,6 +1804,58 @@ AstNodeExpr* Lowering::lowerIntArithmetic(FileLine* flp, const Expr& expr, const
                            resultp};
 }
 
+//! numeric_std's signed "/" with an integer, divided on operands wider than the result
+AstNodeExpr* Lowering::narrowSignedQuotient(FileLine* flp, AstDivS* quotp, bool intOnLeft,
+                                            const VType& to) {
+    AstNodeDType* const bitDtp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    const int width = to.width;
+    AstNodeExpr* const divisorp = quotp->rhsp();
+    AstNodeExpr* condp = nullptr;
+    AstNodeExpr* thenp = nullptr;
+    AstNodeExpr* elsep = nullptr;
+    if (intOnLeft) {
+        // The most negative value divided by -1 wraps to the vector's most negative value
+        AstNodeExpr* const signp
+            = new AstSel{flp, quotp->lhsp()->cloneTree(false), quotp->width() - 1, 1};
+        signp->dtypep(bitDtp);
+        AstNodeExpr* const minusOnep = new AstRedAnd{flp, divisorp->cloneTree(false)};
+        minusOnep->dtypep(bitDtp);
+        condp = new AstAnd{flp, signp, minusOnep};
+        condp->dtypep(bitDtp);
+        AstNodeExpr* const powerp = new AstOneHot{flp, quotp->cloneTree(false)};
+        powerp->dtypep(bitDtp);
+        condp = new AstAnd{flp, condp, powerp};
+        condp->dtypep(bitDtp);
+        if (width > 1) {
+            AstNodeExpr* const lowp = new AstSel{flp, quotp->cloneTree(false), 0, width - 1};
+            AstNodeExpr* const anyp = new AstRedOr{flp, lowp};
+            anyp->dtypep(bitDtp);
+            AstNodeExpr* const nonep = new AstNot{flp, anyp};
+            nonep->dtypep(bitDtp);
+            condp = new AstAnd{flp, condp, nonep};
+            condp->dtypep(bitDtp);
+        }
+        thenp = makeBitsConst(flp, to.dtp, '1' + std::string(width - 1, '0'));
+        elsep = signedNarrow(flp, quotp, to);
+    } else {
+        // A divisor that needs more bits than the vector has gives zero
+        AstNodeExpr* const lowp = new AstSel{flp, divisorp->cloneTree(false), 0, width};
+        lowp->dtypep(to.dtp);
+        AstNodeExpr* const extendedp = new AstExtendS{flp, lowp, divisorp->width()};
+        extendedp->dtypep(divisorp->dtypep());
+        condp = new AstEq{flp, divisorp->cloneTree(false), extendedp};
+        condp->dtypep(bitDtp);
+        thenp = new AstSel{flp, quotp, 0, width};
+        thenp->dtypep(to.dtp);
+        elsep = makeBitsConst(flp, to.dtp, std::string(width, '0'));
+    }
+    AstNodeExpr* resultp = new AstCond{flp, condp, thenp, elsep};
+    resultp->dtypep(to.dtp);
+    resultp = new AstSigned{flp, resultp};
+    resultp->dtypep(to.dtp);
+    return resultp;
+}
+
 AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
                                              const std::string& op, BinaryOperands& ops) {
     AstNodeExpr*& lp = ops.lp;
@@ -1781,22 +1864,31 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     VType& rt = ops.rt;
     // A static integer operand acts as a natural/signed literal of the vector operand's
     // type; a dynamic one is converted to that type, as numeric_std does
+    int intResultWidth = 0;  // Result width when the operands are wider than the result
+    const bool intOnLeft = lt.isInt();
     if (lt.isInt() != rt.isInt()) {
-        const Expr& intExpr = lt.isInt() ? *expr.a : *expr.b;
-        const VType& vectorT = lt.isInt() ? rt : lt;
+        const bool lhsInt = lt.isInt();
+        const Expr& intExpr = lhsInt ? *expr.a : *expr.b;
+        const VType vectorT = lhsInt ? rt : lt;
+        AstNodeExpr*& intOperand = lhsInt ? lp : rp;
         int64_t value = 0;
-        AstNodeExpr* operandp = nullptr;
-        if (evalInt(intExpr, value)) {
-            operandp = makeVectorConst(flp, vectorT, value);
+        const bool isStatic = evalInt(intExpr, value);
+        // numeric_std divides by the integer's value, unlike + - * which truncate it
+        if ((op == "/" || op == "mod" || op == "rem") && vectorT.isVector()
+            && !(isStatic && fitsVector(value, vectorT))) {
+            VType wide = vectorType(flp, vectorT.kwd, vectorT.signing,
+                                    std::max(vectorT.width, intOperand->width()));
+            wide.typeName = vectorT.typeName;
+            intResultWidth = vectorT.width;
+            intOperand = resizeExpr(intOperand, wide, flp);
+            (lhsInt ? lt : rt) = wide;
         } else {
-            operandp = resizeExpr(lt.isInt() ? lp : rp, vectorT, flp);
-        }
-        if (lt.isInt()) {
-            lp = operandp;
-            lt = vectorT;
-        } else {
-            rp = operandp;
-            rt = vectorT;
+            if (isStatic) {
+                intOperand = makeVectorConst(flp, vectorT, value);
+            } else {
+                intOperand = resizeExpr(intOperand, vectorT, flp);
+            }
+            (lhsInt ? lt : rt) = vectorT;
         }
     }
     // std_logic_unsigned declares "+" and "-" between a std_logic_vector and a std_logic,
@@ -1895,12 +1987,15 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     if (op == "*") {
         // The widened unsigned operand adds a bit the product does not have
         resultWidth = lt.width + rt.width - (mixedMultiply ? 1 : 0);
-    } else if (op == "/" || op == "mod" || op == "rem") {
+    } else if (op == "/") {
         resultWidth = lt.width;
+    } else if (op == "mod" || op == "rem") {
+        resultWidth = rt.width;
     } else {
         resultWidth = std::max(lt.width, rt.width);
     }
     const int opWidth = std::max(resultWidth, std::max(lt.width, rt.width));
+    if (intResultWidth) resultWidth = intResultWidth;
     const VType opType = vectorType(flp, lt.kwd, signing, opWidth);
     lp = signedLogic ? signExtendExpr(lp, opType, flp) : resizeExpr(lp, opType, flp);
     rp = signedLogic ? signExtendExpr(rp, opType, flp) : resizeExpr(rp, opType, flp);
@@ -1921,6 +2016,13 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     }
     const VType resultType = vectorType(flp, lt.kwd, signing, resultWidth);
     if (resultWidth != opWidth) {
+        if (intResultWidth && signing == VSigning::SIGNED && op == "/") {
+            return narrowSignedQuotient(flp, VN_AS(resultp, DivS), intOnLeft, resultType);
+        }
+        // A modulus by an integer can exceed the vector's range
+        if (intResultWidth && signing == VSigning::SIGNED && op == "mod" && !intOnLeft) {
+            return signedNarrow(flp, resultp, resultType);
+        }
         AstSel* const selp = new AstSel{flp, resultp, 0, resultWidth};
         selp->dtypep(resultType.dtp);
         return selp;
@@ -2018,7 +2120,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
     const bool logicalOp
         = op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor" || op == "xnor";
     BinaryOperands ops;
-    if (!lowerBinaryOperands(expr, op, logicalOp, ops)) return nullptr;
+    if (!lowerBinaryOperands(expr, op, logicalOp, contextp, ops)) return nullptr;
     AstNodeExpr*& lp = ops.lp;
     AstNodeExpr*& rp = ops.rp;
     VType& lt = ops.lt;
@@ -2520,6 +2622,9 @@ AstNodeExpr* Lowering::lowerIntrinsicResize(FileLine* flp, const std::string& fn
         AstExtendS* const extendedp = new AstExtendS{flp, valuep, static_cast<int>(width)};
         extendedp->dtypep(target.dtp);
         return extendedp;
+    }
+    if (fn == "resize" && signing == VSigning::SIGNED && width < valueType.width) {
+        return signedNarrow(flp, valuep, target);
     }
     return resizeExpr(valuep, target, flp);
 }
@@ -4660,9 +4765,9 @@ AstNodeExpr* Lowering::lowerAggregateSegment(FileLine* flp, const VType& type,
         segType = *type.elemp;
     } else if (type.kind == VType::RECORD) {
         const std::vector<VField>& fields = type.fields.data();
-        const auto fieldIt
-            = std::find_if(fields.begin(), fields.end(),
-                           [&](const VField& field) { return field.offset == segment.offset; });
+        const auto fieldIt = std::find_if(fields.begin(), fields.end(), [&](const VField& field) {
+            return field.offset == segment.offset;
+        });
         if (fieldIt != fields.end()) segType = *fieldIt->type;
     }
     if (segType.dtp == nullptr) {
