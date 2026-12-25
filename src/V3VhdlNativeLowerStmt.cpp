@@ -2860,13 +2860,28 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
     return resultp;
 }
 
-//! The literal of an enumeration value as a string, picked by position. The literals are
-//! chained as SystemVerilog strings, so the differing lengths need no padding.
+//! The literal of an enumeration or character value as a string, picked by position. The
+//! literals are chained as SystemVerilog strings, so the differing lengths need no padding.
 AstNodeExpr* Lowering::lowerEnumImage(const Expr& expr, const VType& type) {
     FileLine* const flp = expr.flp;
     AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
     if (!valuep) return nullptr;
     AstNodeExpr* const argp = resizeExpr(valuep, type, flp);
+    if (type.kind != VType::ENUM) {
+        // Too many characters for a chain: an entry of a table of all images, each with NULs
+        // in front that a conversion to a string leaves out
+        std::string table;
+        for (int code = 255; code >= 0; --code) {
+            const std::string image = characterImage(code);
+            table += std::string(4 - image.size(), '\0') + image;
+        }
+        AstNodeExpr* const offsetp
+            = new AstConcat{flp, argp, new AstConst{flp, AstConst::WidthedValue{}, 5, 0}};
+        AstNodeExpr* const imagep
+            = new AstCvtPackString{flp, new AstSel{flp, makeStringConst(flp, table), offsetp, 32}};
+        imagep->dtypep(findBasic(flp, VBasicDTypeKwd::STRING));
+        return imagep;
+    }
     auto textOf = [&](size_t position) -> AstNodeExpr* {
         AstNodeExpr* const stringp
             = new AstCvtPackString{flp, makeStringConst(flp, type.literals[position])};
@@ -3090,7 +3105,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
             return true;
         }
-        if (type.kind == VType::ENUM) {
+        if (type.kind == VType::ENUM || type.typeName == "character") {
             AstNodeExpr* const textp = lowerEnumImage(expr, type);
             if (!textp) break;
             fmt += "%s";
@@ -3129,15 +3144,7 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, imagep);
             return true;
         }
-        // A character images as its literal, in apostrophes (IEEE 1076-2008 16.2.2)
-        if (type.typeName == "character" && type.width == 8) {
-            AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &type);
-            if (!valuep) break;
-            fmt += "'%c'";
-            argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
-            return true;
-        }
-        // Refuse rather than print a placeholder, e.g. a character's 256 possible texts
+        // Refuse rather than print a placeholder
         unsupportedError(expr.flp, "attribute 'image' of this type in a report message");
         return true;
     } break;

@@ -73,7 +73,8 @@ integer and enumeration types. The bound check of one of them on a run-time valu
 value, so it only runs where the value is read. ``'value`` of a run-time value is
 refused. ``'image`` of a run-time value is printed in a ``report`` message for an integer, an
 enumeration, a character, a Boolean, ``bit``, ``std_logic`` and ``std_ulogic``, and written to a
-line for an enumeration. Elsewhere, only a constant argument folds, and a run-time one is refused.
+line for an enumeration and a character. Elsewhere, only a constant argument folds, and a
+run-time one is refused. ``to_string`` of a run-time character is the character itself.
 
 An external name, ``<< signal dut.accum : std_logic_vector(7 downto 0) >>``, reads an
 object of an instance. The path starts at this unit, as ``dut.accum`` or ``.top.dut.accum``,

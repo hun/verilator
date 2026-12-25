@@ -357,7 +357,9 @@ AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const
         mark.flp = flp;
         mark.mark = expr.text;
         VType base;
-        const VType* const markp = baseContext(*expr.a, mark, base);
+        const VType* markp = baseContext(*expr.a, mark, base);
+        // The literal 'Z' is a character or a logic value, as the mark says
+        if (!markp && expr.text == "character" && formalType(mark, base)) markp = &base;
         valuep = lowerExpr(*expr.a, markp ? markp : contextp);
     }
     if (!valuep) return nullptr;
@@ -551,6 +553,12 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
     }
     AstNodeExpr* argp = lowerExpr(*expr.args[0], nullptr);
     if (!argp) return nullptr;
+    // The text of a character is the character itself
+    VType actual;
+    if (name == "to_string" && actualType(*expr.args[0], actual)
+        && actual.typeName == "character") {
+        return resizeExpr(argp, stringType(flp, 1), flp);
+    }
     const VType type = typeOfLowered(*expr.args[0], argp);
     const bool bitwise = type.kind == VType::LOGIC || type.kind == VType::BIT
                          || (type.isVector() && type.elemWidth == 1);

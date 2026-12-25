@@ -1,0 +1,10 @@
+[1000] -Info: t_vhdl_char_text.vhdl:37: t: element h 'h' <h>
+[2000] -Info: t_vhdl_char_text.vhdl:37: t: element 1 '1' <1>
+[3000] -Info: t_vhdl_char_text.vhdl:37: t: element Z 'Z' <Z>
+[4000] -Info: t_vhdl_char_text.vhdl:37: t: element l 'l' <l>
+[5000] -Info: t_vhdl_char_text.vhdl:37: t: element o 'o' <o>
+[7000] -Info: t_vhdl_char_text.vhdl:49: t: literals zH
+[8000] -Info: t_vhdl_char_text.vhdl:56: t: code 9 ht
+[9000] -Info: t_vhdl_char_text.vhdl:56: t: code 127 del
+[10000] -Info: t_vhdl_char_text.vhdl:61: t: names nul c159
+line h'1'nul  'Z'

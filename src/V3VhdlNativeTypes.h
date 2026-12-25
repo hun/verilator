@@ -205,6 +205,8 @@ struct ViewInfo final {
 //! Code of a control character named by an enumeration literal of the predefined
 //! `character` type (IEEE 1076-2008 16.3), or -1 when the lower-cased name is not one
 int controlCharacterCode(const std::string& name);
+//! The image of a character: its literal, or the name of a control character
+std::string characterImage(int code);
 bool baseTypesRelated(const std::string& a, const std::string& b);
 bool arrayBaseTypesRelated(const std::string& a, const std::string& b);
 bool literalIntegerExpr(const Expr& expr);
