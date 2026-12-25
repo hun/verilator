@@ -134,6 +134,15 @@ AstNodeExpr* Lowering::lowerBitStringLiteral(FileLine* flp, const Expr& expr,
     return makeBitsConst(flp, dtp, expr.bits);
 }
 
+AstNodeExpr* Lowering::unknownName(const Expr& expr) const {
+    if (m_foldedLines.count(expr.text)) {
+        unsupportedError(expr.flp, "value of a line in a function that is folded");
+    } else {
+        expr.flp->v3error("VHDL: unknown identifier '" + expr.spelling + "'.");
+    }
+    return nullptr;
+}
+
 AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* contextp) {
     if (activeEnv().count(expr.text)) return inlineBinding(flp, expr.text, false);
     // An expected enumeration type picks its own literal, even when another visible
@@ -206,8 +215,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
             charType.dtp = findVectorWidth(flp, charType.kwd, charType.signing, 8);
             return makeVectorConst(flp, charType, static_cast<unsigned char>(code));
         }
-        flp->v3error("VHDL: unknown identifier '" + expr.spelling + "'.");
-        return nullptr;
+        return unknownName(expr);
     }
     return new AstVarRef{flp, it->second.varp, VAccess::READ};
 }
@@ -1261,8 +1269,9 @@ void Lowering::reconcileRelationOperands(FileLine* flp, const Expr& expr, Binary
         const VType& vectorT = lhsInt ? rt : lt;
         // std_logic_arith and std_logic_unsigned compare an unsigned operand with an
         // integer as signed values one bit wider, truncating the integer to that
-        if ((m_stdLogicArith && vectorT.isVector() && vectorT.signing == VSigning::UNSIGNED)
-            || (m_stdLogicUnsigned && isUnsignedLogicVector(vectorT))) {
+        if ((usesStd("std_logic_arith") && vectorT.isVector()
+             && vectorT.signing == VSigning::UNSIGNED)
+            || (usesStd("std_logic_unsigned") && isUnsignedLogicVector(vectorT))) {
             const VType arithType
                 = vectorType(flp, vectorT.kwd, VSigning::SIGNED, vectorT.width + 1);
             lp = resizeExpr(lp, arithType, flp);
@@ -1276,9 +1285,9 @@ void Lowering::reconcileRelationOperands(FileLine* flp, const Expr& expr, Binary
             const bool isStatic = evalInt(lhsInt ? *expr.a : *expr.b, value);
             // std_logic_arith, std_logic_signed and the matching operators truncate the
             // integer to the vector
-            const bool truncates = !vectorT.isVector() || expr.text[0] == '?'
-                                   || isSignedLogicVector(vectorT)
-                                   || (m_stdLogicArith && vectorT.signing != VSigning::NOSIGN);
+            const bool truncates
+                = !vectorT.isVector() || expr.text[0] == '?' || isSignedLogicVector(vectorT)
+                  || (usesStd("std_logic_arith") && vectorT.signing != VSigning::NOSIGN);
             if (!truncates && !(isStatic && fitsVector(value, vectorT))) {
                 // numeric_std compares by value, so both sides must hold either operand
                 const bool sign = vectorT.signing == VSigning::SIGNED;
@@ -1305,8 +1314,9 @@ void Lowering::reconcileRelationOperands(FileLine* flp, const Expr& expr, Binary
                 (lhsInt ? lt : rt) = vectorT;
             }
         }
-    } else if (m_stdLogicArith && lt.isVector() && rt.isVector() && lt.signing != VSigning::NOSIGN
-               && rt.signing != VSigning::NOSIGN && lt.isSigned() != rt.isSigned()) {
+    } else if (usesStd("std_logic_arith") && lt.isVector() && rt.isVector()
+               && lt.signing != VSigning::NOSIGN && rt.signing != VSigning::NOSIGN
+               && lt.isSigned() != rt.isSigned()) {
         // std_logic_arith's mixed comparison widens the unsigned operand by one bit
         // before comparing as signed, so the unsigned value never aliases a negative
         // signed value
@@ -2054,7 +2064,7 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     }
     // std_logic_unsigned declares "+" and "-" between a std_logic_vector and a std_logic,
     // which counts as the unsigned value 0 or 1
-    if (m_stdLogicUnsigned && (op == "+" || op == "-")
+    if (usesStd("std_logic_unsigned") && (op == "+" || op == "-")
         && ((lt.kind == VType::LOGIC && rt.isPredefinedVector() && rt.kwd == lt.kwd)
             || (rt.kind == VType::LOGIC && lt.isPredefinedVector() && lt.kwd == rt.kwd))) {
         if (lt.kind == VType::LOGIC) {
@@ -2095,7 +2105,8 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     // std_logic_arith adds, subtracts and multiplies an unsigned and a signed operand as
     // signed, the unsigned one widened by a zero bit so it keeps its value
     bool mixedMultiply = false;
-    if (m_stdLogicArith && (op == "+" || op == "-" || op == "*") && lt.kwd == VBasicDTypeKwd::LOGIC
+    if (usesStd("std_logic_arith") && (op == "+" || op == "-" || op == "*")
+        && lt.kwd == VBasicDTypeKwd::LOGIC
         && ((lt.signing == VSigning::UNSIGNED && rt.signing == VSigning::SIGNED)
             || (lt.signing == VSigning::SIGNED && rt.signing == VSigning::UNSIGNED))) {
         const bool leftUnsigned = lt.signing == VSigning::UNSIGNED;
@@ -2120,8 +2131,9 @@ AstNodeExpr* Lowering::lowerVectorArithmetic(FileLine* flp, const Expr& expr,
     }
     // IEEE 1076-2008 9.2.5: the predefined + and - are for numeric types only, so a
     // std_logic_vector needs one of the packages that declare them
-    if (lt.kwd == VBasicDTypeKwd::LOGIC && lt.signing == VSigning::NOSIGN && !m_stdLogicArith
-        && !m_stdLogicSigned && !isUnsignedLogicVector(lt)) {
+    if (lt.kwd == VBasicDTypeKwd::LOGIC && lt.signing == VSigning::NOSIGN
+        && !usesStd("std_logic_arith") && !usesStd("std_logic_signed")
+        && !isUnsignedLogicVector(lt)) {
         flp->v3error("VHDL: arithmetic on std_logic_vector needs a package that defines it "
                      "(IEEE 1076-2008 9.2.5).");
         lp->deleteTree();
@@ -3118,11 +3130,6 @@ AstNodeExpr* Lowering::lowerConversion(const Expr& expr, const VType* contextp) 
             valuep->deleteTree();
             return nullptr;
         }
-        if (valueType.width > 32) {
-            unsupportedError(flp, name + " of this operand");
-            valuep->deleteTree();
-            return nullptr;
-        }
         return resizeExpr(valuep, intType(flp), flp);
     }
     if (name == "integer" || name == "natural" || name == "positive") {
@@ -3206,8 +3213,7 @@ AstNodeExpr* Lowering::lowerDesignator(const Expr& expr, bool write) {
         const auto it = m_scope.find(expr.text);
         if (it == m_scope.end()) {
             if (AstNodeExpr* const aliasp = lowerAlias(expr, write)) return aliasp;
-            flp->v3error("VHDL: unknown identifier '" + expr.spelling + "'.");
-            return nullptr;
+            return unknownName(expr);
         }
         AstVar* const varp = it->second.varp;
         if (write && it->second.constant) {
@@ -3759,7 +3765,9 @@ bool Lowering::typeOfDesignator(const Expr& expr, VType& out) const {
             return true;
         }
         if (!m_aliasBusy.insert(expr.text).second) return false;
-        const bool ok = typeOfDesignator(*aliasIt->second.designatorp, out);
+        const Expr& designator = *aliasIt->second.designatorp;
+        const AliasScope scope{*this, aliasIt->second};
+        const bool ok = typeOfDesignator(designator, out);
         m_aliasBusy.erase(expr.text);
         return ok;
     }
@@ -4088,12 +4096,12 @@ AstNodeExpr* Lowering::lowerEnumAttr(FileLine* flp, const Expr& expr, const std:
         unsupportedError(flp, "enumeration attribute '" + attribute + "' without one argument");
         return nullptr;
     }
-    AstNodeExpr* argp = lowerExpr(*expr.args[0], nullptr);
+    AstNodeExpr* argp = lowerExpr(*expr.args[0], attribute == "val" ? nullptr : &type);
     if (!argp) return nullptr;
     // A static argument gives a constant result, which constants may use. The source
     // is evaluated, since narrowing the lowered value to the type hides the constant.
     int64_t staticPos = 0;
-    const bool isStatic = evalInt(*expr.args[0], staticPos);
+    const bool isStatic = evalAttrArgument(expr, type, staticPos);
     argp = resizeExpr(argp, type, flp);
     const bool constArg = isStatic;
     const int position = isStatic ? static_cast<int>(staticPos) : 0;
@@ -4375,6 +4383,29 @@ AstNodeExpr* Lowering::sliceOf(FileLine* flp, AstNodeExpr* basep, const VType& b
     return slicep;
 }
 
+Lowering::AliasScope::AliasScope(const Lowering& lowering, const AliasInfo& alias)
+    : m_lowering{const_cast<Lowering&>(lowering)}
+    , m_saved{m_lowering.saveScope()}
+    , m_inlinep{lowering.m_inlinep} {
+    ScopeSave scope;
+    if (!alias.unit.empty() && alias.unit != lowering.m_unitName) {
+        scope = lowering.packageScope(alias.unit);
+    } else if (alias.inlined
+               || (lowering.m_inlineFrames.empty()
+                   && alias.part == static_cast<int>(lowering.m_localParts.size()) - 1)) {
+        return;  // Nothing hides a name since the declaration
+    } else {
+        scope = alias.part >= 0 ? lowering.m_localParts[alias.part] : lowering.m_moduleScope;
+    }
+    m_lowering.restoreScope(scope);
+    m_lowering.m_inlinep = &m_lowering.m_ownEnv;
+}
+
+Lowering::AliasScope::~AliasScope() {
+    m_lowering.restoreScope(m_saved);
+    m_lowering.m_inlinep = m_inlinep;
+}
+
 //! An alias takes the index bounds its mark declares; the bits come from the designator.
 //! An alias with a signature renames a subprogram instead, so it is registered as one.
 void Lowering::registerAlias(const AliasDecl& alias) {
@@ -4386,6 +4417,8 @@ void Lowering::registerAlias(const AliasDecl& alias) {
     }
     AliasInfo info;
     info.designatorp = alias.designator.get();
+    info.part = static_cast<int>(m_localParts.size()) - 1;
+    info.inlined = !m_inlineFrames.empty();
     if (alias.mark.flp && resolveType(alias.mark, info.type)) {
         info.hasType = true;
     } else if (alias.designator->kind == Expr::EXTERNAL
@@ -4394,8 +4427,8 @@ void Lowering::registerAlias(const AliasDecl& alias) {
         // of the alias needs
         info.hasType = true;
     }
-    m_aliases[alias.name] = info;
     declareName(alias.name);  // The alias hides a use-visible homograph
+    m_aliases[alias.name] = info;
 }
 
 //! `alias name is pkg.designator[signature];` is a synonym: it takes the designator's
@@ -4453,11 +4486,11 @@ AstNodeExpr* Lowering::lowerAlias(const Expr& nameExpr, bool write) {
         nameExpr.flp->v3error("VHDL: alias '" + nameExpr.spelling + "' refers to itself.");
         return nullptr;
     }
-    AstNodeExpr* resultp = lowerDesignator(*it->second.designatorp, write);
+    const AliasInfo info = it->second;
+    const AliasScope scope{*this, info};
+    AstNodeExpr* resultp = lowerDesignator(*info.designatorp, write);
     m_aliasBusy.erase(nameExpr.text);
-    if (resultp && it->second.hasType && it->second.type.dtp) {
-        resultp->dtypep(it->second.type.dtp);
-    }
+    if (resultp && info.hasType && info.type.dtp) resultp->dtypep(info.type.dtp);
     return resultp;
 }
 
@@ -4481,17 +4514,22 @@ bool Lowering::packageNameOf(const Expr& prefix, std::string& name) const {
     return false;
 }
 
-//! A name declared by a package: import the package, then resolve in its tables
+//! A name declared by a package
 AstNodeExpr* Lowering::lowerPackageMember(const Expr& expr, const std::string& pkgName) {
     FileLine* const flp = expr.flp;
-    importPackage(pkgName);
-    const auto constIt = m_consts.find(expr.text);
-    if (constIt != m_consts.end()) return makeIntConst(flp, constIt->second);
-    const auto valueIt = m_constValues.find(expr.text);
-    if (valueIt != m_constValues.end()) return valueIt->second->cloneTree(false);
-    const auto enumIt = m_enumConsts.find(expr.text);
-    if (enumIt != m_enumConsts.end()) return enumIt->second->cloneTree(false);
     const PackageInfo& info = m_packagesp->packages.at(pkgName);
+    const auto constIt = info.consts.find(expr.text);
+    if (constIt != info.consts.end()) return makeIntConst(flp, constIt->second);
+    const auto realIt = info.realConsts.find(expr.text);
+    if (realIt != info.realConsts.end()) {
+        AstConst* const constp = new AstConst{flp, AstConst::RealDouble{}, realIt->second};
+        constp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
+        return constp;
+    }
+    const auto valueIt = info.constValues.find(expr.text);
+    if (valueIt != info.constValues.end()) return valueIt->second->cloneTree(false);
+    const auto enumIt = info.enumConsts.find(expr.text);
+    if (enumIt != info.enumConsts.end()) return enumIt->second->cloneTree(false);
     const auto sigIt = info.signals.find(expr.text);
     if (sigIt != info.signals.end()) return new AstVarRef{flp, sigIt->second.varp, VAccess::READ};
     // A subprogram the package declares, or an alias of one: a homograph visible here hides

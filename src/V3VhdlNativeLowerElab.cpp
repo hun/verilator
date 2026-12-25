@@ -57,9 +57,6 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
     bool unbound = false;  // A generic here has neither a binding nor a default
     const auto registerString
         = [&](FileLine* flp, const std::string& folded, const std::string& text) {
-              // The text is kept whatever its length: an empty string still carries it to
-              // the instances it is passed to, and comparisons fold on it
-              m_stringConsts[folded] = text;
               // A string generic's value is fixed at elaboration, so register it as a typed
               // constant of packed 8-bit character codes rather than a variable; that lets a
               // reference fold, e.g. `if val = "one" generate`. An empty string is the
@@ -78,10 +75,7 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                 if (bindingsp) {
                     const auto it = bindingsp->find(name.first);
                     if (it != bindingsp->end() && it->second.isType) {
-                        if (!probe) {
-                            m_types[name.first] = it->second.typeValue;
-                            m_imported.insert(name.first);
-                        }
+                        if (!probe) { m_types[name.first] = it->second.typeValue; }
                         continue;
                     }
                 }
@@ -96,9 +90,8 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
                     const auto it = bindingsp->find(name.first);
                     if (it != bindingsp->end() && it->second.subp) {
                         if (!probe) {
-                            m_subprograms[name.first].push_back(
-                                SubprogramRef{it->second.subp, false, -1});
-                            m_imported.erase(name.first);
+                            declareName(name.first);
+                            m_subprograms[name.first].push_back(m_genericActuals.at(name.first));
                         }
                         continue;
                     }
@@ -190,22 +183,35 @@ bool Lowering::registerGenerics(const std::vector<GenericDecl>& generics,
 void Lowering::importPackage(const std::string& name, const std::string& only, bool direct) {
     m_actualTypes.clear();
     m_stdUses.insert(only.empty() ? name : name + "." + only);
-    if (only.empty()) {
-        if (name == "std_logic_signed") m_stdLogicSigned = true;
-        if (name == "std_logic_unsigned") m_stdLogicUnsigned = true;
-        if (name == "std_logic_arith") m_stdLogicArith = true;
-        if (name == "numeric_std_unsigned") m_numericStdUnsigned = true;
-        if (name == "numeric_std_signed") m_numericStdSigned = true;
-    }
     if (!m_packagesp) return;
     const auto pkgIt = m_packagesp->packages.find(name);
     if (pkgIt == m_packagesp->packages.end()) return;  // Standard package: intrinsics
     const PackageInfo& info = pkgIt->second;
-    // A single-declaration use makes only the declaration it names visible
-    const auto wants = [&](const std::string& key) { return only.empty() || key == only; };
-    // The body imports its own specification, which is no use clause: those names are its
-    // own and it publishes them as the specification already did
+    importInfo(info, name, only, direct);
+    if (info.privatep && name == m_unitName) importInfo(*info.privatep, name, only, direct);
+}
+
+void Lowering::importInfo(const PackageInfo& info, const std::string& name,
+                          const std::string& only, bool direct) {
+    // The unit's own specification is imported by no use clause: those names are its own
+    // and it publishes them as the specification already did
     const bool ownSpec = !m_unitName.empty() && name == m_unitName;
+    const PackageInfo* ownp = nullptr;
+    if (!m_unitName.empty() && !ownSpec) {
+        const auto ownIt = m_packagesp->packages.find(m_unitName);
+        if (ownIt != m_packagesp->packages.end()) ownp = &ownIt->second;
+    }
+    // A single-declaration use makes only the declaration it names visible, and none is
+    // visible where the package itself declares the name, unless both can be overloaded
+    // (IEEE 1076-2008 12.4)
+    const auto wants = [&](const std::string& key, bool overloadable = false) {
+        if (!only.empty() && key != only) return false;
+        for (const PackageInfo* infop = ownp; infop; infop = infop->privatep.get()) {
+            if (!infop->declared.count(key)) continue;
+            return overloadable && (infop->enumConsts.count(key) || m_subprograms.count(key));
+        }
+        return true;
+    };
     // Two use clauses that make one name visible leave it not directly visible, so a
     // reference to it is an error (IEEE 1076-2008 12.4). Only a `use` clause counts: a
     // name imported to resolve a selected name is not directly visible there. A name the
@@ -213,6 +219,7 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
     // keeps a package from publishing a name it declares. A type already has its own
     // ambiguity check, so the last argument marks one to skip the object check.
     const auto noteImport = [&](const std::string& key, bool inserted, bool isType) {
+        if (inserted) m_imported.insert(key);
         if (ownSpec) return;
         if (inserted) {
             m_useImported.insert(key);
@@ -236,22 +243,15 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
 
     for (const auto& type : info.types) {
         if (!wants(type.first)) continue;
-        if (ownSpec) {
-            // A package body sees its own specification closer than any imported package
-            m_types[type.first] = type.second;
-            m_ambiguousTypes.erase(type.first);
-            continue;
-        }
         const auto existing = m_types.find(type.first);
         if (existing != m_types.end()) {
-            if (!existing->second.typeName.empty() && !type.second.typeName.empty()
+            if (direct && !existing->second.typeName.empty() && !type.second.typeName.empty()
                 && existing->second.typeName != type.second.typeName) {
                 m_ambiguousTypes.insert(type.first);
             }
             continue;
         }
         m_types[type.first] = type.second;
-        m_imported.insert(type.first);
         noteImport(type.first, true, true);
     }
     for (const auto& constant : info.consts) {
@@ -261,7 +261,6 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
             continue;
         }
         m_consts[constant.first] = constant.second;
-        m_imported.insert(constant.first);
         noteImport(constant.first, true, false);
     }
     for (const auto& signal : info.signals) {
@@ -274,7 +273,6 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
         if (!isResolvedType(signal.second.type)) {
             m_designp->unresolvedSignals.insert(signal.second.varp);
         }
-        m_imported.insert(signal.first);
         noteImport(signal.first, true, false);
     }
     for (const auto& value : info.constValues) {
@@ -285,7 +283,6 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
         }
         m_ownedConsts.push_back(std::unique_ptr<AstConst>(value.second->cloneTree(false)));
         m_constValues[value.first] = m_ownedConsts.back().get();
-        m_imported.insert(value.first);
         noteImport(value.first, true, false);
     }
     for (const auto& type : info.constTypes) {
@@ -300,14 +297,13 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
             continue;
         }
         m_realConsts[realConst.first] = realConst.second;
-        m_imported.insert(realConst.first);
         noteImport(realConst.first, true, false);
     }
     if (only.empty()) {
         m_ambiguousLiterals.insert(info.ambiguousLiterals.begin(), info.ambiguousLiterals.end());
     }
     for (const auto& literal : info.enumConsts) {
-        if (!wants(literal.first)) continue;
+        if (!wants(literal.first, true)) continue;
         const auto existing = m_enumConsts.find(literal.first);
         if (existing != m_enumConsts.end()) {
             if (existing->second->dtypep() != literal.second->dtypep()) {
@@ -326,37 +322,56 @@ void Lowering::importPackage(const std::string& name, const std::string& only, b
             continue;
         }
         m_components[component.first] = component.second;
-        m_imported.insert(component.first);
         noteImport(component.first, true, false);
     }
     for (const SubprogramDecl* const subp : info.subprograms) {
-        if (!wants(subp->name)) continue;
+        if (!wants(subp->name, true)) continue;
         std::vector<SubprogramRef>& refs = m_subprograms[subp->name];
-        const bool known = std::any_of(refs.begin(), refs.end(),
-                                       [=](const SubprogramRef& r) { return r.declp == subp; });
+        const bool known = std::any_of(refs.begin(), refs.end(), [&](const SubprogramRef& ref) {
+            return ref.declp == subp && ref.unit == name;
+        });
         if (known) continue;
         // A declaration this unit makes itself hides an imported homograph, so importing
-        // it again must not undo that; the unit's own specification is the declaration
-        // its body completes (IEEE 1076-2008 12.4)
+        // it again must not undo that (IEEE 1076-2008 12.4)
         if (!ownSpec && std::any_of(refs.begin(), refs.end(), [&](const SubprogramRef& ref) {
-                return !ref.imported && homograph(*ref.declp, *subp);
+                return (!ref.imported || ref.ownSpec) && homograph(*ref.declp, *subp);
             })) {
             continue;
         }
-        refs.push_back(SubprogramRef{subp, false, -1, true, ownSpec});
+        refs.push_back(SubprogramRef{subp, -1, -1, true, ownSpec, name, nullptr});
         m_imported.insert(subp->name);
     }
     // A synonym is resolved here, where the subprogram it designates is visible too
     for (const AliasDecl* const aliasp : info.subprogramAliases) {
-        if (!wants(aliasp->name)) continue;
+        if (!wants(aliasp->name, true)) continue;
         registerSubprogramAlias(*aliasp);
     }
 }
 
-void Lowering::declareName(const std::string& folded) {
+void Lowering::eraseObject(const std::string& folded) {
+    m_scope.erase(folded);
+    m_consts.erase(folded);
+    m_preConsts.erase(folded);
+    m_constValues.erase(folded);
+    m_constTypes.erase(folded);
+    m_realConsts.erase(folded);
+    m_types.erase(folded);
+    m_ambiguousTypes.erase(folded);
+    m_aliases.erase(folded);
+    m_components.erase(folded);
     m_useImported.erase(folded);
     m_objectFrom.erase(folded);
     m_ambiguousObjects.erase(folded);
+}
+
+void Lowering::declareName(const std::string& folded, bool overloadable) {
+    if (!m_imported.count(folded)) return;
+    eraseObject(folded);
+    if (overloadable) return;
+    m_enumConsts.erase(folded);
+    m_ambiguousLiterals.erase(folded);
+    m_subprograms.erase(folded);
+    m_imported.erase(folded);
 }
 
 bool Lowering::rejectAmbiguous(FileLine* flp, const std::string& folded,
@@ -367,88 +382,39 @@ bool Lowering::rejectAmbiguous(FileLine* flp, const std::string& folded,
     return true;
 }
 
-//! Everything a package's body sees when it is inlined: the interface, the packages its
-//! `use` clauses named, and the subprograms only its body declares. A declaration of the
-//! body hides an imported homograph the caller had in scope (IEEE 1076-2008 12.4).
-//! Importing the same package for every call of one of its bodies repeats the merge; the
-//! result depends only on the package's exports and the caller's scope, so a frozen
-//! visibility is reused while both are unchanged.
-void Lowering::importInlineScope(const std::string& name) {
-    m_actualTypes.clear();
-    // Both callers import right after taking the caller's scope, before writing to it, so
-    // the identities below name every entry the frozen visibility depends on
-    UASSERT(!m_scope.pending() && !m_types.pending() && !m_ambiguousTypes.pending()
-                && !m_ambiguousLiterals.pending() && !m_consts.pending()
-                && !m_constValues.pending() && !m_constTypes.pending() && !m_enumConsts.pending()
-                && !m_subprograms.pending() && !m_components.pending() && !m_stdUses.pending()
-                && !m_realConsts.pending(),
-            "VHDL inline scope import onto a table written since its snapshot");
-    const std::array<size_t, 15> callerBases = importBases();
-    const std::string cacheKey = m_unitName + "\n" + name;
-    if (m_packagesp) {
-        const auto cachedIt = m_inlineVisibilities.find(cacheKey);
-        if (cachedIt != m_inlineVisibilities.end()) {
-            const InlineVisibilityEntry& entry = cachedIt->second;
-            if (entry.packagesp == m_packagesp && entry.serial == m_packageSerial
-                && entry.baseIdentities == importBases()) {
-                m_scope = entry.visibility.scope;
-                m_types = entry.visibility.types;
-                m_ambiguousTypes = entry.visibility.ambiguousTypes;
-                m_ambiguousObjects = entry.visibility.ambiguousObjects;
-                m_ambiguousLiterals = entry.visibility.ambiguousLiterals;
-                m_useImported = entry.visibility.useImported;
-                m_objectFrom = entry.visibility.objectFrom;
-                m_consts = entry.visibility.consts;
-                m_realConsts = entry.visibility.realConsts;
-                m_constValues = entry.visibility.constValues;
-                m_constTypes = entry.visibility.constTypes;
-                m_enumConsts = entry.visibility.enumConsts;
-                m_subprograms = entry.visibility.subprograms;
-                m_components = entry.visibility.components;
-                m_stdUses = entry.visibility.stdUses;
-                return;
-            }
-        }
+//! What a body of the package sees: the package's own declarations, then what its `use`
+//! clauses make visible (IEEE 1076-2008 12.3, 12.4). Nothing of the unit that calls it is
+//! visible there, so one scope serves every call until another package is published.
+const Lowering::ScopeSave& Lowering::packageScope(const std::string& name) const {
+    // The tables are the caller's again on return, so a const folder may build a scope too
+    Lowering& self = const_cast<Lowering&>(*this);
+    PackageScope& entry = self.m_packageScopes[name];
+    if (entry.serial == m_packageSerial) return entry.scope;
+    const ScopeGuard guard{self};
+    self.restoreScope(ScopeSave{});
+    const std::string savedUnit = m_unitName;
+    self.m_unitName = name;
+    self.importPackage(name);
+    for (const auto& use : m_packagesp->packages.at(name).uses) {
+        self.importPackage(use.first, use.second, true);
     }
-    importPackage(name);
-    if (!m_packagesp) return;
-    const auto pkgIt = m_packagesp->packages.find(name);
-    if (pkgIt == m_packagesp->packages.end()) return;
-    for (const auto& use : pkgIt->second.uses) importPackage(use.first, use.second);
-    // The unit's `use` clauses are visible in its body, but its own declarations hide
-    // the homographs they bring in (IEEE 1076-2008 12.4), so they become local again
-    const auto declareOwn = [&](const SubprogramDecl* subp) {
-        std::vector<SubprogramRef>& refs = m_subprograms[subp->name];
-        refs.erase(std::remove_if(refs.begin(), refs.end(),
-                                  [&](const SubprogramRef& ref) {
-                                      return ref.imported && homograph(*ref.declp, *subp);
-                                  }),
-                   refs.end());
-        const bool known = std::any_of(refs.begin(), refs.end(),
-                                       [=](const SubprogramRef& r) { return r.declp == subp; });
-        if (!known) refs.push_back(SubprogramRef{subp, false, -1});
-    };
-    for (const SubprogramDecl* const subp : pkgIt->second.subprograms) declareOwn(subp);
-    for (const SubprogramDecl* const subp : pkgIt->second.bodySubprograms) declareOwn(subp);
-    InlineVisibilityEntry entry;
-    entry.packagesp = m_packagesp;
+    self.m_unitName = savedUnit;
+    entry.scope = self.saveScope();
     entry.serial = m_packageSerial;
-    // The frozen visibility replaces the caller's scope, so it holds only for a caller
-    // whose scope is the one this import started from
-    entry.baseIdentities = callerBases;
-    entry.visibility.scope = m_scope.snapshot();
-    entry.visibility.types = m_types.snapshot();
-    entry.visibility.ambiguousTypes = m_ambiguousTypes.snapshot();
-    entry.visibility.ambiguousLiterals = m_ambiguousLiterals.snapshot();
-    entry.visibility.consts = m_consts.snapshot();
-    entry.visibility.realConsts = m_realConsts.snapshot();
-    entry.visibility.constValues = m_constValues.snapshot();
-    entry.visibility.constTypes = m_constTypes.snapshot();
-    entry.visibility.enumConsts = m_enumConsts.snapshot();
-    entry.visibility.subprograms = m_subprograms.snapshot();
-    entry.visibility.components = m_components.snapshot();
-    entry.visibility.stdUses = m_stdUses.snapshot();
-    m_inlineVisibilities[cacheKey] = std::move(entry);
+    return entry.scope;
+}
+
+//! What the interface of an entity sees without its generics: what its `use` clauses make
+//! visible, and its own types
+const Lowering::ScopeSave& Lowering::entityScope(const EntityUnit& entity) const {
+    const auto found = m_entityScopes.find(&entity);
+    if (found != m_entityScopes.end()) return found->second;
+    Lowering& self = const_cast<Lowering&>(*this);
+    const ScopeGuard guard{self};
+    self.restoreScope(ScopeSave{});
+    for (const auto& use : entity.uses) self.importPackage(use.pkg, use.decl, true);
+    for (const TypeDecl& typeDecl : entity.types) self.registerType(typeDecl);
+    return self.m_entityScopes[&entity] = self.saveScope();
 }
 
 //! Add what one more emission of a package publishes to its existing entry
@@ -463,17 +429,18 @@ static void mergePackageInfo(PackageInfo& dest, PackageInfo& info) {
         dest.realConsts[realConst.first] = realConst.second;
     }
     for (std::unique_ptr<AstConst>& constp : info.owned) dest.owned.push_back(std::move(constp));
-    for (const SubprogramDecl* const subp : info.subprograms) dest.subprograms.push_back(subp);
+    for (const SubprogramDecl* const subp : info.subprograms) {
+        if (std::find(dest.subprograms.begin(), dest.subprograms.end(), subp)
+            == dest.subprograms.end()) {
+            dest.subprograms.push_back(subp);
+        }
+    }
     for (const auto& signal : info.signals) dest.signals[signal.first] = signal.second;
     for (const auto& component : info.components) {
         dest.components[component.first] = component.second;
     }
-    for (const SubprogramDecl* const subp : info.bodySubprograms) {
-        if (std::find(dest.bodySubprograms.begin(), dest.bodySubprograms.end(), subp)
-            == dest.bodySubprograms.end()) {
-            dest.bodySubprograms.push_back(subp);
-        }
-    }
+    dest.ambiguousLiterals.insert(info.ambiguousLiterals.begin(), info.ambiguousLiterals.end());
+    dest.declared.insert(info.declared.begin(), info.declared.end());
     for (const auto& use : info.uses) {
         if (std::find(dest.uses.begin(), dest.uses.end(), use) == dest.uses.end()) {
             dest.uses.push_back(use);
@@ -482,6 +449,7 @@ static void mergePackageInfo(PackageInfo& dest, PackageInfo& info) {
     for (const AliasDecl* const aliasp : info.subprogramAliases) {
         dest.subprogramAliases.push_back(aliasp);
     }
+    if (info.privatep) mergePackageInfo(*dest.privatep, *info.privatep);
 }
 
 //! Complete the constants this unit deferred because a call had no body yet. They run
@@ -561,54 +529,65 @@ void Lowering::emitPackageSignal(const PackageUnit& pkg, const Decl& decl,
     }
 }
 
-//! What a package publishes, taken from the tables its emission filled; clears them
-PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
+//! What a package publishes, taken from the tables its emission filled; clears them. It
+//! publishes only what it declares: a `use` clause makes names visible in the package alone,
+//! not in the units that use it (IEEE 1076-2008 12.4). `specp` is what its specification
+//! published, for a body.
+PackageInfo Lowering::publishedInfo(const PackageUnit& pkg, const PackageInfo* specp) {
     PackageInfo info;
-    info.aliases = m_aliases;
-    info.types = m_types.materialize();
-    info.consts = m_consts.materialize();
-    info.constValues = m_constValues.materialize();
-    info.constTypes = m_constTypes.materialize();
-    info.enumConsts = m_enumConsts.materialize();
-    info.ambiguousLiterals = m_ambiguousLiterals.materialize();
-    info.realConsts = m_realConsts.materialize();
+    info.privatep = std::make_unique<PackageInfo>();
+    PackageInfo& priv = *info.privatep;
+    // A body also completes constants its specification declares
+    if (specp) info.declared = specp->declared;
+    const auto declare = [&](const std::string& name) {
+        (pkg.isBody && !info.declared.count(name) ? priv : info).declared.insert(name);
+    };
+    for (const TypeDecl& type : pkg.types) {
+        declare(type.name);
+        for (const auto& literal : type.literals) declare(literal.first);
+    }
+    for (const Decl& decl : pkg.decls) {
+        for (const auto& name : decl.names) declare(name.first);
+    }
+    for (const AliasDecl& alias : pkg.aliases) declare(alias.name);
+    for (const ComponentDecl& component : pkg.components) declare(component.name);
+    for (const SubprogramDecl& subp : pkg.subprograms) declare(subp.name);
+    for (const GenericDecl& gen : pkg.generics) {
+        for (const auto& name : gen.names) declare(name.first);
+    }
+    const auto publish = [&](const auto& table, auto PackageInfo::* const memberp) {
+        table.forEach([&](const auto& entry) {
+            for (PackageInfo* const infop : {&info, &priv}) {
+                if (!infop->declared.count(entry.first)) continue;
+                (infop->*memberp)[entry.first] = entry.second;
+                return;
+            }
+        });
+    };
+    publish(m_aliases, &PackageInfo::aliases);
+    for (PackageInfo* const infop : {&info, &priv}) {
+        for (auto& alias : infop->aliases) alias.second.unit = m_unitName;
+    }
+    publish(m_types, &PackageInfo::types);
+    publish(m_consts, &PackageInfo::consts);
+    publish(m_constValues, &PackageInfo::constValues);
+    publish(m_constTypes, &PackageInfo::constTypes);
+    publish(m_enumConsts, &PackageInfo::enumConsts);
+    publish(m_realConsts, &PackageInfo::realConsts);
+    for (const std::string& literal : m_ambiguousLiterals.materialize()) {
+        if (info.declared.count(literal)) info.ambiguousLiterals.insert(literal);
+        if (priv.declared.count(literal)) priv.ambiguousLiterals.insert(literal);
+    }
     info.owned = std::move(m_ownedConsts);
     info.signals = std::move(m_packageSignals);
-    // A package publishes only what it declares: a `use` clause of its context or
-    // declarative part makes names visible in the package alone, not in the units that
-    // use it (IEEE 1076-2008 12.4). A name the package declares itself, including one
-    // that completes a deferred constant, is not use-imported.
-    const auto dropImported = [&](auto& map) {
-        for (auto it = map.begin(); it != map.end();) {
-            if (m_useImported.count(it->first)) {
-                it = map.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    };
-    dropImported(info.aliases);
-    dropImported(info.types);
-    dropImported(info.consts);
-    dropImported(info.constValues);
-    dropImported(info.constTypes);
-    dropImported(info.enumConsts);
-    dropImported(info.realConsts);
-    for (auto it = info.ambiguousLiterals.begin(); it != info.ambiguousLiterals.end();) {
-        if (m_useImported.count(*it)) {
-            it = info.ambiguousLiterals.erase(it);
-        } else {
-            ++it;
-        }
-    }
     for (const ComponentDecl& component : pkg.components) {
-        info.components[component.name] = &component;
+        (info.declared.count(component.name) ? info : priv).components[component.name]
+            = &component;
     }
-    // Only what the unit declares publishes: a declaration its `use` clauses made
-    // visible is not part of its interface (IEEE 1076-2008 12.4). A declaration only the
-    // body makes is private to it, unless it completes one the specification published;
-    // poc's configuration declares `ite` in its body, and open-logic's `ppcOr` calls
-    // `log2ceil` of the math package, which is inlined with that package's scope
+    // A declaration only the body makes is private to it, unless it completes one the
+    // specification published; poc's configuration declares `ite` in its body, and
+    // open-logic's `ppcOr` calls `log2ceil` of the math package, which is inlined with that
+    // package's scope
     m_subprograms.forEach([&](const auto& entry) {
         for (const SubprogramRef& ref : entry.second) {
             if (ref.imported) continue;
@@ -616,13 +595,10 @@ PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
                 entry.second.begin(), entry.second.end(), [&](const SubprogramRef& other) {
                     return other.ownSpec && homograph(*other.declp, *ref.declp);
                 });
-            if (pkg.isBody && !completesSpec) {
-                info.bodySubprograms.push_back(ref.declp);
-                continue;
-            }
-            if (std::find(info.subprograms.begin(), info.subprograms.end(), ref.declp)
-                == info.subprograms.end()) {
-                info.subprograms.push_back(ref.declp);
+            std::vector<const SubprogramDecl*>& decls
+                = (pkg.isBody && !completesSpec ? priv : info).subprograms;
+            if (std::find(decls.begin(), decls.end(), ref.declp) == decls.end()) {
+                decls.push_back(ref.declp);
             }
         }
     });
@@ -633,7 +609,9 @@ PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
         }
     }
     for (const AliasDecl& alias : pkg.aliases) {
-        if (alias.hasSignature) info.subprogramAliases.push_back(&alias);
+        if (alias.hasSignature) {
+            (info.declared.count(alias.name) ? info : priv).subprogramAliases.push_back(&alias);
+        }
     }
     m_types.clear();
     m_consts.clear();
@@ -662,6 +640,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_ambiguousLiterals.clear();
     m_preConsts.clear();
     m_ownedConsts.clear();
+    ++m_packageSerial;  // A package scope built since the last one holds the constants freed here
     m_imported.clear();
     m_useImported.clear();
     m_objectFrom.clear();
@@ -670,9 +649,6 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_arrayDtypes.clear();
     m_enumDtypes.clear();
     m_exprTypes.clear();
-    m_stdLogicSigned = false;
-    m_stdLogicUnsigned = false;
-    m_stdLogicArith = false;
     m_stdUses.clear();
     m_scope.clear();
     m_aliases.clear();
@@ -680,25 +656,22 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     m_components.clear();
     m_pkgp = nullptr;
     m_packageSignals.clear();
-    // The packages named by the unit's `use` clauses are visible here as well, as they
-    // are in an entity or an architecture. What the package declares itself wins: those
-    // registrations overwrite, and `importPackage` never replaces a name it finds.
-    for (const auto& use : pkg.uses) importPackage(use.pkg, use.decl, true);
     // A body is nested in its specification, so what the specification declares, and what
     // its `use` clauses made visible to it, is visible in the body too. The specification
     // is always published first: lowerPackages runs a pass over the specifications before
     // any body, and an instance emits its specification directly before its body.
-    if (pkg.isBody) {
-        importPackage(pubName);
-        // The specification's use clauses reach the body as well (IEEE 1076-2008 12.4, 12.1),
-        // and the specification publishes no imported names for the body to pick up
-        const auto specIt = m_packagesp->packages.find(pubName);
-        if (specIt != m_packagesp->packages.end()) {
-            for (const auto& use : specIt->second.uses) {
-                importPackage(use.first, use.second, true);
-            }
-        }
+    const auto specIt = table.packages.find(pubName);
+    const PackageInfo* const specp
+        = pkg.isBody && specIt != table.packages.end() ? &specIt->second : nullptr;
+    if (specp) importPackage(pubName);
+    // The packages named by the unit's `use` clauses are visible here as well, as they
+    // are in an entity or an architecture. A name the package declares itself hides them.
+    for (const auto& use : pkg.uses) importPackage(use.pkg, use.decl, true);
+    // The specification's use clauses reach the body as well (IEEE 1076-2008 12.4, 12.1)
+    if (specp) {
+        for (const auto& use : specp->uses) importPackage(use.first, use.second, true);
     }
+    m_moduleScope = saveScope();
     // A generic package is emitted once per instance, with its generics already bound
     if (bindingsp) registerGenerics(pkg.generics, bindingsp, false);
     // Integer constants are folded first so a type range (a record element, an array
@@ -748,7 +721,7 @@ void Lowering::emitPackage(const PackageUnit& pkg, PackageTable::Impl& table,
     }
     completeDeferredConsts();
 
-    PackageInfo info = publishedInfo(pkg);
+    PackageInfo info = publishedInfo(pkg, specp);
     ++m_packageSerial;  // The package exports in the table change from here
 
     const auto existing = table.packages.find(pubName);
@@ -1076,30 +1049,21 @@ bool Lowering::findViewByName(const EntityUnit* entityp, const std::string& name
     if (depth > 16) return false;  // An alias cycle
     const VType* typep = nullptr;
     const AliasInfo* aliasp = nullptr;
-    const auto typeIt = m_types.find(name);
-    if (typeIt != m_types.end() && typeIt->second.viewp) typep = &typeIt->second;
-    const auto aliasIt = m_aliases.find(name);
-    if (!typep && aliasIt != m_aliases.end()) aliasp = &aliasIt->second;
-    if (!typep && !aliasp && m_packagesp) {
-        // The parent can name a view the entity's packages declare without importing them
-        std::vector<std::string> pkgs;
-        if (!pkg.empty()) pkgs.push_back(pkg);
-        if (entityp) {
-            for (const auto& use : entityp->uses) pkgs.push_back(use.pkg);
-        }
-        for (const std::string& pkgName : pkgs) {
-            const auto pkgIt = m_packagesp->packages.find(pkgName);
-            if (pkgIt == m_packagesp->packages.end()) continue;
+    // The view of a port is named in the entity, whose packages the parent need not import
+    const ScopeSave* const scopep = entityp ? &entityScope(*entityp) : nullptr;
+    const auto typeIt = (scopep ? scopep->types : m_types).find(name);
+    if (typeIt && typeIt->second.viewp) typep = &typeIt->second;
+    const auto aliasIt = (scopep ? scopep->aliases : m_aliases).find(name);
+    if (!typep && aliasIt) aliasp = &aliasIt->second;
+    if (!typep && !aliasp && !pkg.empty() && m_packagesp) {
+        const auto pkgIt = m_packagesp->packages.find(pkg);
+        if (pkgIt != m_packagesp->packages.end()) {
             const auto pkgTypeIt = pkgIt->second.types.find(name);
             if (pkgTypeIt != pkgIt->second.types.end() && pkgTypeIt->second.viewp) {
                 typep = &pkgTypeIt->second;
-                break;
             }
             const auto pkgAliasIt = pkgIt->second.aliases.find(name);
-            if (pkgAliasIt != pkgIt->second.aliases.end()) {
-                aliasp = &pkgAliasIt->second;
-                break;
-            }
+            if (pkgAliasIt != pkgIt->second.aliases.end()) aliasp = &pkgAliasIt->second;
         }
     }
     if (typep) {
@@ -1476,14 +1440,29 @@ bool Lowering::bindTypeGeneric(const PortAssoc& assoc, const std::string& folded
 
 bool Lowering::bindSubprogramGeneric(const PortAssoc& assoc, const std::string& folded,
                                      GenericBindings& bindings) {
-    // The actual names a subprogram visible where the instance is declared
-    GenericBinding binding;
-    const std::vector<const SubprogramRef*> visible = visibleSubprograms(assoc.actual->text);
-    if (visible.empty()) {
+    // The actual names a subprogram visible where the instance is declared, or one of a package
+    const Expr& actual = *assoc.actual;
+    const SubprogramRef* refp = nullptr;
+    std::string pkgName;
+    if (actual.kind == Expr::SELECTED && actual.a && packageNameOf(*actual.a, pkgName)) {
+        const auto it = packageScope(pkgName).subprograms.find(actual.text);
+        if (it && !it->second.empty()) refp = &it->second.back();
+    } else {
+        const std::vector<const SubprogramRef*> visible = visibleSubprograms(actual.text);
+        if (!visible.empty()) refp = visible.back();
+    }
+    if (!refp) {
         unsupportedError(assoc.flp, "generic subprogram parameter actual");
         return false;
     }
-    binding.subp = visible.back()->declp;
+    GenericBinding binding;
+    binding.subp = refp->declp;
+    // The child declares it as its generic, and the body keeps the scope of its declaration
+    SubprogramRef& generic = m_genericActuals[folded];
+    generic = *refp;
+    generic.part = -1;
+    generic.imported = false;
+    generic.ownSpec = false;
     bindings[folded] = binding;
     return true;
 }
@@ -1517,11 +1496,7 @@ bool Lowering::bindStringGeneric(const InstanceGeneric& item, const PortAssoc& a
     } else if (actualp->kind == Expr::NAME) {
         // A string generic passed on from the enclosing unit, so its text
         // comes from that unit's generic
-        const auto outer = m_stringConsts.find(actualp->text);
-        if (outer != m_stringConsts.end()) {
-            stringValue = outer->second;
-            found = true;
-        }
+        found = stringConstText(actualp->text, stringValue);
     }
     if (!found) {
         unsupportedError(actualp->flp, "string generic actual");
@@ -1540,19 +1515,19 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
                                 GenericBindings& bindings) {
     FileLine* const flp = conc.flp;
     const GenericDecl& gen = *item.declp;
-    // The declared type resolves in the entity's scope, where the generics that
-    // precede this one already carry the value bound at this instance
-    ScopeSave saved = saveScope();
-    const std::set<std::string> savedImported = m_imported;
-    for (const auto& use : entity.uses) importPackage(use.pkg, use.decl);
-    for (const TypeDecl& typeDecl : entity.types) registerType(typeDecl);
-    registerGenerics(entity.generics, &bindings, true);
-    // The declared type may itself call a function, whose body evaluates against the
-    // module scope, so take it with this instance's bindings and the entity's packages
-    m_moduleScope = saveScope();
     VType declared;
     bool haveType = false;
-    if (unconstrainedVectorSpec(gen.type)) {
+    const bool unconstrained = unconstrainedVectorSpec(gen.type);
+    if (!unconstrained) {
+        // The declared type resolves in the entity's scope, where the generics that
+        // precede this one already carry the value bound at this instance
+        const ScopeGuard guard{*this};
+        restoreScope(entityScope(entity));
+        registerGenerics(entity.generics, &bindings, true);
+        haveType = (isBuiltinGenericMark(gen.type.mark) || m_types.count(gen.type.mark))
+                   && resolveType(gen.type, declared);
+    }
+    if (unconstrained) {
         // An unconstrained vector generic takes its bounds from the actual, as a
         // port of that type does
         AstNodeExpr* const valuep = lowerExpr(*assoc.actual, nullptr);
@@ -1562,8 +1537,6 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
             haveType = declared.isVector() && declared.width > 0;
         }
     } else {
-        haveType = (isBuiltinGenericMark(gen.type.mark) || m_types.count(gen.type.mark))
-                   && resolveType(gen.type, declared);
         if (haveType && declared.isVector() && declared.width <= 0) {
             // A declared unconstrained array generic takes its bounds from the actual,
             // as a predefined vector one does: poc's `TAPS : natural_vector` is an
@@ -1590,8 +1563,6 @@ bool Lowering::bindValueGeneric(const Concurrent& conc, const EntityUnit& entity
             haveType = declared.width > 0;
         }
     }
-    restoreScope(saved);
-    m_imported = savedImported;
     if (!haveType && isBuiltinGenericMark(gen.type.mark)) {
         unsupportedError(gen.flp, "generic of type '" + gen.type.mark + "'");
         return false;
@@ -1762,9 +1733,20 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
             VL_SNPRINTF(text, sizeof(text), "%.17g", entry.second.realValue);
             key.genericPart += text;
         } else if (entry.second.subp) {
-            // Unique per actual subprogram declaration within this run
-            key.genericPart
-                += "subp:" + std::to_string(reinterpret_cast<uintptr_t>(entry.second.subp));
+            // Unique per actual subprogram declaration within this run. The instances of a
+            // package share theirs, and one that no package declares may read other
+            // constants in each unit or generate iteration.
+            const SubprogramRef& ref = m_genericActuals.at(entry.first);
+            key.genericPart += "subp:" + std::to_string(reinterpret_cast<uintptr_t>(ref.declp))
+                               + ":" + ref.unit;
+            if (ref.scopep) {
+                const ScopeSave& scope = *ref.scopep;
+                for (const size_t identity : {scope.consts.identity(), scope.realConsts.identity(),
+                                              scope.constValues.identity(), scope.types.identity(),
+                                              scope.subprograms.identity()}) {
+                    key.genericPart += ":" + std::to_string(identity);
+                }
+            }
         } else {
             key.genericPart += entry.second.valuep->num().ascii(false);
         }
@@ -1792,6 +1774,7 @@ AstModule* Lowering::specializeInstance(const Concurrent& conc, const EntityUnit
     specp->inLibrary(entity.inLibrary);
     m_rootp->addModulesp(specp);
     Lowering child{m_rootp, m_packagesp, m_modulesp, m_designp};
+    child.m_genericActuals = m_genericActuals;
     const bool ok = child.emit(entity, *archp, specp, bindings.empty() ? nullptr : &bindings,
                                portBounds.empty() ? nullptr : &portBounds);
     --active;
@@ -1936,25 +1919,8 @@ bool Lowering::derivePortBounds(const EntityUnit& entity, const Concurrent& conc
 bool Lowering::resolvePortRecordType(const EntityUnit& entity, const PortDecl& port,
                                      VType& out) const {
     if (port.type.hasRange || !port.type.constraintMark.empty()) return false;
-    const auto typeIt = m_types.find(port.type.mark);
-    if (typeIt != m_types.end() && typeIt->second.kind == VType::RECORD) {
-        out = typeIt->second;
-        return true;
-    }
-    // The parent can name a record's elements without importing the package that declares
-    // the record, so fall back to the child's own context.
-    if (m_packagesp) {
-        for (const auto& use : entity.uses) {
-            const auto pkgIt = m_packagesp->packages.find(use.pkg);
-            if (pkgIt == m_packagesp->packages.end()) continue;
-            const auto fieldIt = pkgIt->second.types.find(port.type.mark);
-            if (fieldIt != pkgIt->second.types.end() && fieldIt->second.kind == VType::RECORD) {
-                out = fieldIt->second;
-                return true;
-            }
-        }
-    }
-    return false;
+    // The mark is written in the entity, whose packages the parent need not import
+    return formalType(port.type, out, &entityScope(entity)) && out.kind == VType::RECORD;
 }
 
 bool Lowering::deriveRecordBounds(const EntityUnit& entity, const Concurrent& conc,
@@ -2359,15 +2325,11 @@ AstNodeExpr* Lowering::instanceDeclaredDefault(const Concurrent& conc, const Ent
         bool conforms = false;
         AstNodeExpr* defaultp = nullptr;
         {
-            ScopeSave saved = saveScope();
-            const std::set<std::string> savedImported = m_imported;
-            for (const auto& use : entityp->uses) importPackage(use.pkg, use.decl);
-            for (const TypeDecl& typeDecl : entityp->types) registerType(typeDecl);
+            const ScopeGuard guard{*this};
+            restoreScope(entityScope(*entityp));
             registerGenerics(entityp->generics, &m_instanceBindings, true);
             conforms = valueConforms(aggType, *port.init, "port default");
             if (conforms) defaultp = lowerExpr(*port.init, &aggType);
-            restoreScope(saved);
-            m_imported = savedImported;
         }
         if (!conforms || !defaultp) {
             defaultError = true;
@@ -2826,38 +2788,34 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     return cellp;
 }
 
-void Lowering::hideOuterConstants(const Decl& decl, std::set<std::string>& declared) {
-    // A subprogram of a nested part reads names at its call, where a hidden outer
-    // constant would give the wrong value, so there the name stays a duplicate
-    bool localSubprogram = false;
-    m_subprograms.forEach([&](const auto& entry) {
-        for (const SubprogramRef& ref : entry.second) localSubprogram |= ref.processLocal;
-    });
+void Lowering::hideOuterNames(const Decl& decl, std::set<std::string>& declared) {
     for (const auto& name : decl.names) {
-        // A second declaration in one part stays a duplicate. A string's text is not
-        // saved with the scope, so a string constant is not hidden
-        if (!declared.insert(name.first).second || localSubprogram
-            || m_stringConsts.count(name.first)) {
-            continue;
-        }
-        if (m_consts.count(name.first) || m_realConsts.count(name.first)
-            || m_constValues.count(name.first)) {
-            hideOuterName(name.first);
-        }
+        if (declared.insert(name.first).second) hideOuterName(name.first);
     }
 }
 
-//! Types are registered ahead of the part's constants, so a constant one of them names
-//! hides its outer homographs ahead too
-void Lowering::hideTypedConstants(const std::vector<Decl>& decls,
-                                  const std::vector<TypeDecl>& types,
-                                  std::set<std::string>& declared) {
+//! Register the types and subprograms of a nested part. They come ahead of the part's
+//! constants, so they, the literals and a constant that a type depends on hide their outer
+//! homographs ahead too
+void Lowering::emitLocalTypes(LocalPart& part, const std::vector<Decl>& decls,
+                              const std::vector<TypeDecl>& types,
+                              const std::vector<SubprogramDecl>& subprograms,
+                              std::set<std::string>& declared) {
+    for (const TypeDecl& type : types) {
+        if (declared.insert(type.name).second) hideOuterName(type.name);
+        for (const auto& literal : type.literals) {
+            if (declared.insert(literal.first).second) eraseObject(literal.first);
+        }
+    }
+    std::set<std::string> callable;  // A subprogram a type calls may read any of the constants
+    for (const SubprogramDecl& subp : subprograms) callable.insert(subp.name);
     for (const Decl& decl : decls) {
         if (decl.kind != Decl::CONSTANT) continue;
         std::set<std::string> names;
         for (const auto& name : decl.names) names.insert(name.first);
         const bool typed = std::any_of(types.begin(), types.end(), [&](const TypeDecl& type) {
-            return decl.flp->lineno() <= type.flp->lineno() && typeDeclNamesAny(type, names);
+            return decl.flp->lineno() <= type.flp->lineno()
+                   && (typeDeclNamesAny(type, names) || typeDeclNamesAny(type, callable));
         });
         if (!typed) continue;
         const bool readEarlier = std::any_of(decls.begin(), decls.end(), [&](const Decl& other) {
@@ -2867,21 +2825,27 @@ void Lowering::hideTypedConstants(const std::vector<Decl>& decls,
             unsupportedError(decl.flp, "constant that an earlier declaration reads and a type "
                                        "names, with an outer constant of its name");
         }
-        hideOuterConstants(decl, declared);
+        hideOuterNames(decl, declared);
     }
+    // A type or subtype in the same declarative part may name a constant declared there
+    preScanIntConstants(decls);
+    registerSubprograms(subprograms, -1, part.index());
+    part.declared();
+    registerTypes(types, decls);
 }
 
 //! Declare the own signals, variables, constants and types of a block or generate
-void Lowering::emitLocalDecls(const std::vector<Decl>& decls, const std::vector<TypeDecl>& types,
-                              const char* prefix, std::set<std::string> declared) {
-    hideTypedConstants(decls, types, declared);
-    // A type or subtype in the same declarative part may name a constant declared there
-    preScanIntConstants(decls);
-    registerTypes(types, decls);
+void Lowering::emitLocalDecls(LocalPart& part, const std::vector<Decl>& decls,
+                              const std::vector<TypeDecl>& types,
+                              const std::vector<SubprogramDecl>& subprograms, const char* prefix,
+                              std::set<std::string> declared) {
+    emitLocalTypes(part, decls, types, subprograms, declared);
+    part.declared();
     for (const Decl& decl : decls) {
+        hideOuterNames(decl, declared);
         if (decl.kind == Decl::CONSTANT) {
-            hideOuterConstants(decl, declared);
             emitModuleConstant(decl, prefix);
+            part.declared();
             continue;
         }
         VType type;
@@ -2900,6 +2864,7 @@ void Lowering::emitLocalDecls(const std::vector<Decl>& decls, const std::vector<
         }
     }
     finishDeferredTypes();
+    part.declared();
 }
 
 //! The association of a block's generic or port at `position` in its clause, or the named
@@ -2971,15 +2936,11 @@ bool Lowering::bindBlockGenericActuals(const Concurrent& conc,
 }
 
 void Lowering::hideOuterName(const std::string& folded) {
-    declareName(folded);
-    m_scope.erase(folded);
-    m_consts.erase(folded);
-    m_preConsts.erase(folded);
-    m_constValues.erase(folded);
-    m_constTypes.erase(folded);
+    eraseObject(folded);
     m_enumConsts.erase(folded);
-    m_realConsts.erase(folded);
-    m_types.erase(folded);
+    m_ambiguousLiterals.erase(folded);
+    m_subprograms.erase(folded);
+    m_imported.erase(folded);
 }
 
 bool Lowering::declareBlockGenerics(const Concurrent& conc,
@@ -3134,17 +3095,15 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
             }
         }
         if (!takenp) return;  // No condition was true and there is no else part
-        const ScopeSave saved = saveScope();
+        LocalPart part{*this};
         const std::string savedSuffix = m_genSuffix;
         m_genSuffix = savedSuffix + "__gen" + std::to_string(++m_genSeq);
-        registerSubprograms(takenp->subprograms, -1, true);
-        emitLocalDecls(takenp->decls, takenp->types, "__Vgen_");
+        emitLocalDecls(part, takenp->decls, takenp->types, takenp->subprograms, "__Vgen_");
         registerComponents(takenp->components);
         for (const auto& bodyConcp : takenp->stmts) {
             if (bodyConcp) emitConcurrent(*bodyConcp);
         }
         m_genSuffix = savedSuffix;
-        restoreScope(saved);
         return;
     }
     if (stmt.kind == Concurrent::BLOCK) {
@@ -3153,29 +3112,27 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         std::map<std::string, int64_t> genericValues;
         if (!bindBlockGenericActuals(stmt, genericValues)) return;
         // A block's declarative items are visible to its statements only
-        const ScopeSave saved = saveScope();
-        const auto savedAliases = m_aliases;
-        if (!declareBlockGenerics(stmt, genericValues) || !bindBlockPorts(stmt)) {
-            restoreScope(saved);
-            return;
-        }
-        registerSubprograms(stmt.subprograms, -1, true);
+        LocalPart part{*this};
+        if (!declareBlockGenerics(stmt, genericValues) || !bindBlockPorts(stmt)) return;
+        std::set<std::string> declared;
         for (const AliasDecl& alias : stmt.aliases) {
-            if (!alias.hasSignature) registerAlias(alias);
+            if (alias.hasSignature) continue;
+            if (declared.insert(alias.name).second) hideOuterName(alias.name);
+            registerAlias(alias);
         }
-        std::set<std::string> generics;
         for (const GenericDecl& gen : stmt.generics) {
-            for (const auto& name : gen.names) generics.insert(name.first);
+            for (const auto& name : gen.names) declared.insert(name.first);
         }
-        emitLocalDecls(stmt.decls, stmt.types, "__Vblk_", generics);
+        for (const PortDecl& port : stmt.ports) {
+            for (const auto& name : port.names) declared.insert(name.first);
+        }
+        emitLocalDecls(part, stmt.decls, stmt.types, stmt.subprograms, "__Vblk_", declared);
         registerComponents(stmt.components);
         ++m_blockDepth;
         for (const auto& bodyConcp : stmt.body) {
             if (bodyConcp) emitConcurrent(*bodyConcp);
         }
         --m_blockDepth;
-        restoreScope(saved);
-        m_aliases = savedAliases;
         return;
     }
     if (stmt.kind == Concurrent::INSTANCE) {
@@ -3230,31 +3187,20 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
                                        + std::to_string(MAX_FOLD_ITERATIONS) + " iterations");
         return;
     }
-    const auto saved = m_consts.find(stmt.loopVar);
-    const bool hadConst = saved != m_consts.end();
-    const int64_t savedValue = hadConst ? saved->second : 0;
     for (int64_t value = left;; value += up ? 1 : -1) {
-        const ScopeSave saved = saveScope();
+        LocalPart part{*this};
         const std::string savedSuffix = m_genSuffix;
         m_genSuffix = savedSuffix + "__gen" + std::to_string(++m_genSeq);
         m_actualTypes.clear();
+        hideOuterName(stmt.loopVar);
         m_consts[stmt.loopVar] = value;
-        registerSubprograms(stmt.subprograms, -1, true);
-        emitLocalDecls(stmt.decls, stmt.types, "__Vgen_", {stmt.loopVar});
+        emitLocalDecls(part, stmt.decls, stmt.types, stmt.subprograms, "__Vgen_", {stmt.loopVar});
         registerComponents(stmt.components);
         for (const auto& bodyConcp : stmt.body) {
             if (bodyConcp) emitConcurrent(*bodyConcp);
         }
         m_genSuffix = savedSuffix;
-        restoreScope(saved);
-        m_consts[stmt.loopVar] = value;
         if (value == right) break;
-    }
-    if (hadConst) {
-        m_consts[stmt.loopVar] = savedValue;
-    } else {
-        m_actualTypes.clear();
-        m_consts.erase(stmt.loopVar);
     }
 }
 

@@ -1670,11 +1670,11 @@ AstNodeExpr* Lowering::loopGuard(FileLine* flp) const {
 //! Lower a process that suspends on a wait statement instead of a sensitivity list
 void Lowering::lowerWaitProcess(const Process& process) {
     FileLine* const flp = process.flp;
-    const ScopeGuard scopeGuard{*this};
+    LocalPart part{*this};
     WaitEvents events;
     VL_RESTORER(m_waitEvents);
     m_waitEvents = &events;
-    emitProcessDecls(process);
+    emitProcessDecls(part, process);
     WaitProcessLowering ctx;
     ctx.processp = &process;
     ctx.flp = flp;
@@ -2407,8 +2407,15 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
     m_modp->addStmtsp(varp);
     const ScopeSave savedScope = saveScope();
     m_actualTypes.clear();
-    m_scope.erase(stmt.loopVar);
+    hideOuterName(stmt.loopVar);
     m_scope[stmt.loopVar] = VarInfo{varp, intT};
+    InlineEnv& env = activeEnv();
+    const auto hiddenIt = env.find(stmt.loopVar);
+    InlineBinding hidden;  // Binding of an enclosing body that the loop variable hides
+    if (hiddenIt != env.end()) {
+        hidden = hiddenIt->second;
+        env.erase(hiddenIt);
+    }
     // The discrete range is evaluated once, at loop entry (IEEE 1076-2008 10.10), so a
     // bound the body writes must not re-read on every test: capture it first
     AstNodeStmt* capturep = nullptr;
@@ -2453,6 +2460,7 @@ AstNodeStmt* Lowering::lowerForRuntime(const Stmt& stmt) {
     stepp->dtypep(intT.dtp);
     loopp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, stepp});
     restoreScope(savedScope);
+    if (hidden.exprp) activeEnv()[stmt.loopVar] = hidden;
     AstNodeStmt* resultp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
         clearLoopFlag(flp, frame.exitp),
         AstNode::addNext<AstNodeStmt, AstNodeStmt>(
@@ -2505,11 +2513,7 @@ static void appendFormatText(std::string& fmt, const std::string& text) {
 bool Lowering::staticReportNameText(const std::string& name, std::string& text) const {
     // A variable or signal hides a constant of the same name
     if (m_scope.count(name)) return false;
-    const auto textIt = m_stringConsts.find(name);
-    if (textIt != m_stringConsts.end()) {
-        text = textIt->second;
-        return true;
-    }
+    if (stringConstText(name, text)) return true;
     const auto typeIt = m_constTypes.find(name);
     const auto valueIt = m_constValues.find(name);
     // A control character named by its ISO 646 name, such as LF, is a literal of type character

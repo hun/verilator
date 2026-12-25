@@ -66,8 +66,8 @@ void Lowering::lowerProcess(const Process& process) {
         return;
     }
     // The process declarative part declares variables that hide module-level names
-    const ScopeGuard scopeGuard{*this};
-    emitProcessDecls(process);
+    LocalPart part{*this};
+    emitProcessDecls(part, process);
     std::vector<AstVar*> sensVars;
     if (!resolveProcessSensitivity(process, sensVars)) return;
     // A process runs on every event of its sensitivity list, so an edge call must not
@@ -362,6 +362,8 @@ Lowering::ScopeSave Lowering::saveScope() {
     saved.subprograms = m_subprograms.snapshot();
     saved.components = m_components.snapshot();
     saved.stdUses = m_stdUses.snapshot();
+    saved.aliases = m_aliases.snapshot();
+    saved.imported = m_imported.snapshot();
     return saved;
 }
 
@@ -383,22 +385,25 @@ void Lowering::restoreScope(const ScopeSave& saved) {
     m_subprograms = saved.subprograms;
     m_components = saved.components;
     m_stdUses = saved.stdUses;
+    m_aliases = saved.aliases;
+    m_imported = saved.imported;
 }
 
 //! Declare the types, constants and variables of a process declarative part
-void Lowering::emitProcessDecls(const Process& process) {
+void Lowering::emitProcessDecls(LocalPart& part, const Process& process) {
     std::set<std::string> declared;
-    hideTypedConstants(process.decls, process.types, declared);
-    // A type or subtype in the same declarative part may name a constant declared there
-    preScanIntConstants(process.decls);
-    registerTypes(process.types, process.decls);
-    registerSubprograms(process.subprograms, -1, true);
+    emitLocalTypes(part, process.decls, process.types, process.subprograms, declared);
     // An alias names a designator, which may be a signal the loop below declares
-    for (const AliasDecl& alias : process.aliases) registerAlias(alias);
+    for (const AliasDecl& alias : process.aliases) {
+        if (!alias.hasSignature && declared.insert(alias.name).second) hideOuterName(alias.name);
+        registerAlias(alias);
+    }
+    part.declared();
     for (const Decl& decl : process.decls) {
+        hideOuterNames(decl, declared);
         if (decl.kind == Decl::CONSTANT) {
-            hideOuterConstants(decl, declared);
             emitModuleConstant(decl, "__Vprc_");
+            part.declared();
             continue;
         }
         VType type;
@@ -428,6 +433,7 @@ void Lowering::emitProcessDecls(const Process& process) {
         }
     }
     finishDeferredTypes();
+    part.declared();
 }
 
 //! Register a declared name; a local declaration hides a name from a used package
@@ -436,16 +442,6 @@ bool Lowering::reserveName(const std::string& folded, const std::string& spellin
     // A local declaration hides the use-visible names, and an ambiguity between them goes
     // with them (IEEE 1076-2008 12.4)
     declareName(folded);
-    if (m_imported.erase(folded)) {  // The local declaration shadows the package member
-        m_consts.erase(folded);
-        m_constValues.erase(folded);
-        m_constTypes.erase(folded);
-        m_enumConsts.erase(folded);
-        m_ambiguousLiterals.erase(folded);
-        m_realConsts.erase(folded);
-        m_types.erase(folded);
-        return true;
-    }
     if (m_scope.count(folded) || m_consts.count(folded) || m_constValues.count(folded)
         || m_enumConsts.count(folded) || m_realConsts.count(folded) || m_types.count(folded)) {
         flp->v3error("VHDL: duplicate declaration of '" + spelling + "'.");

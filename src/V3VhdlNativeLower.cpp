@@ -223,8 +223,12 @@ void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable
     // The table under construction is also what a package may import: a package's `use`
     // clause names the packages elaborated before it, as for an entity or architecture
     Lowering lowering{rootp, &table.impl(), nullptr, &design};
-    // A package that declares generics is a template: elaborate only its instances.
-    const auto isTemplate = [](const PackageUnit& pkg) { return !pkg.generics.empty(); };
+    // A package that declares generics is a template: elaborate only its instances. The
+    // generics are written in the specification alone.
+    std::set<std::string> templates;
+    for (const PackageUnit& pkg : library.packages) {
+        if (!pkg.generics.empty()) templates.insert(pkg.name);
+    }
     // Libraries are not a namespace here, so two units of one name would silently
     // replace each other in the table; report the second, as for a duplicate entity
     std::set<std::string> specNames;
@@ -238,7 +242,7 @@ void lowerPackages(const DesignLibrary& library, AstNetlist* rootp, PackageTable
                 + pkg.spelling + "'.");
             continue;
         }
-        if (isTemplate(pkg)) continue;
+        if (templates.count(pkg.name)) continue;
         lowering.emitPackage(pkg, table.impl());
     }
     for (const PackageInstance& inst : library.packageInstances) {

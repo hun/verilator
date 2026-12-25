@@ -57,7 +57,8 @@ bool Lowering::closedOverFormals(const Expr& expr,
     case Expr::BITS_LIT:
     case Expr::CHAR_LIT:
     case Expr::STRING_LIT: return true;
-    case Expr::NAME: return args.count(expr.text) != 0;
+    case Expr::NAME:
+        return args.count(expr.text) || m_consts.count(expr.text) || isRealConst(expr.text);
     case Expr::PAREN:
     case Expr::UNARY: return expr.a && closedOverFormals(*expr.a, args);
     case Expr::BINARY:
@@ -224,6 +225,18 @@ bool Lowering::evalIntName(const Expr& expr, int64_t& value) const {
     return false;
 }
 
+//! Position of the argument of an attribute such as `e'pos(red)`. All but 'val take a value
+//! of the prefix type, which picks its own literal among the visible ones of that name
+bool Lowering::evalAttrArgument(const Expr& expr, const VType& type, int64_t& value) const {
+    const Expr& arg = *expr.args[0];
+    if (type.kind == VType::ENUM && expr.text != "val" && arg.kind == Expr::NAME
+        && m_enumConsts.count(arg.text) && type.declares(arg.text)) {
+        value = type.indexOf(arg.text);
+        return true;
+    }
+    return evalInt(arg, value);
+}
+
 //! Integer value of an attribute of a type mark, including its position attributes
 bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     // The bounds of a slice with static bounds are the ones it names, and its length follows
@@ -286,7 +299,7 @@ bool Lowering::evalIntAttribute(const Expr& expr, int64_t& value) const {
     }
     if (expr.args.size() != 1) return false;
     int64_t position = 0;
-    if (!evalInt(*expr.args[0], position)) return false;
+    if (!evalAttrArgument(expr, *typep, position)) return false;
     if (attribute == "pos") {
         value = position;
         return true;
@@ -455,7 +468,7 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
     } else {
         return false;
     }
-    std::vector<const SubprogramDecl*> candidates;
+    std::vector<const SubprogramRef*> candidates;
     for (const SubprogramRef* const refp : visibleSubprograms(*namep)) {
         const SubprogramDecl* const subp = refp->declp;
         if (subp->kind != SubprogramDecl::FUNCTION || !subp->hasBody) continue;
@@ -468,27 +481,27 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
             if (i < call.formalNames.size() && !call.formalNames[i].empty()) positional = false;
         }
         if (!positional) continue;
-        if (formalsAccept(call, *subp)) candidates.push_back(subp);
+        if (formalsAccept(call, *refp)) candidates.push_back(refp);
     }
-    const auto keepIf = [&](const std::function<bool(const SubprogramDecl&)>& wanted) {
-        std::vector<const SubprogramDecl*> kept;
+    const auto keepIf = [&](const std::function<bool(const SubprogramRef&)>& wanted) {
+        std::vector<const SubprogramRef*> kept;
         std::copy_if(candidates.begin(), candidates.end(), std::back_inserter(kept),
-                     [&](const SubprogramDecl* const subp) { return wanted(*subp); });
+                     [&](const SubprogramRef* const refp) { return wanted(*refp); });
         if (!kept.empty()) candidates = std::move(kept);
     };
     // The choice is the one resolveCall makes, with the kind the folder needs as context
     if (candidates.size() > 1) {
-        keepIf([&](const SubprogramDecl& sub) { return formalsExact(call, sub); });
+        keepIf([&](const SubprogramRef& ref) { return formalsExact(call, ref); });
     }
     if (candidates.size() > 1) {
-        keepIf([&](const SubprogramDecl& sub) {
+        keepIf([&](const SubprogramRef& ref) {
             VType type;
-            return formalType(sub.returnType, type)
+            return formalType(ref.declp->returnType, type, &declaredScope(ref))
                    && (type.kind == kind || (kind == VType::INT && type.kind == VType::ENUM));
         });
     }
     if (candidates.size() != 1) return false;
-    const SubprogramDecl* const candidatep = candidates.front();
+    const SubprogramDecl* const candidatep = candidates.front()->declp;
     // Only a body that is a single return folds, and not from within its own evaluation
     if (candidatep->impure || candidatep->body.size() != 1 || !candidatep->body[0]
         || candidatep->body[0]->kind != Stmt::RETURN || !candidatep->body[0]->value
@@ -500,8 +513,7 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
     std::size_t slot = 0;
     for (const FormalDecl& formal : candidatep->formals) {
         for (const auto& name : formal.names) {
-            // Value the actual here, in the caller's scope: the body is then evaluated
-            // over literals only, so no name of the caller can leak into it.
+            // Value the actual here, in the caller's scope
             const Expr& actual = *call.args[slot++];
             auto valuep = std::make_unique<Expr>(Expr::INT_LIT);
             valuep->flp = actual.flp;
@@ -519,6 +531,15 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
         }
     }
     frame.subp = candidatep;
+    // The body sees what its declaration sees and none of the caller's names. popPureCall
+    // makes the tables the caller's again, so the folders stay const.
+    Lowering& self = const_cast<Lowering&>(*this);
+    const ScopeSave calleeScope = declaredScope(*candidates.front());
+    frame.callerScope = self.saveScope();
+    frame.callerInlinep = m_inlinep;
+    self.restoreScope(calleeScope);
+    self.hideFormals(*candidatep);
+    self.m_inlinep = &self.m_ownEnv;
     m_pureCalls.push_back(std::move(frame));
     // Constants of the body's declarative part are folded on top of the formals, which a
     // helper such as `constant log2_value : natural := floor_log2(value);` needs
@@ -537,6 +558,7 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
             return false;
         }
         for (const auto& name : decl.names) {
+            self.hideOuterName(name.first);
             auto binding = std::make_unique<Expr>(valuep->kind);
             binding->flp = valuep->flp;
             binding->intValue = valuep->intValue;
@@ -552,7 +574,12 @@ bool Lowering::pushPureCall(const Expr& call, VType::Kind kind, const Expr*& ret
     return true;
 }
 
-void Lowering::popPureCall() const { m_pureCalls.pop_back(); }
+void Lowering::popPureCall() const {
+    Lowering& self = const_cast<Lowering&>(*this);
+    self.restoreScope(m_pureCalls.back().callerScope);
+    self.m_inlinep = m_pureCalls.back().callerInlinep;
+    m_pureCalls.pop_back();
+}
 
 bool isMathRealFunction(const std::string& name) {
     static const std::set<std::string> names
@@ -601,6 +628,15 @@ bool Lowering::isRealConst(const std::string& name, double* value) const {
 
 bool Lowering::evalReal(const Expr& expr, double& value) const {
     switch (expr.kind) {
+    case Expr::SELECTED: {
+        std::string pkgName;
+        if (!expr.a || !packageNameOf(*expr.a, pkgName)) return false;
+        const std::map<std::string, double>& consts = m_packagesp->packages.at(pkgName).realConsts;
+        const auto constIt = consts.find(expr.text);
+        if (constIt == consts.end()) return false;
+        value = constIt->second;
+        return true;
+    }
     case Expr::INT_LIT: value = static_cast<double>(expr.intValue); return true;
     case Expr::PHYS_LIT: {
         int64_t scaled = 0;
@@ -807,13 +843,22 @@ bool Lowering::stringOperandText(const Expr& expr, std::string& out) const {
     case Expr::BITS_LIT: out = expr.bits; return true;
     case Expr::PAREN: return expr.a && stringOperandText(*expr.a, out);
     case Expr::NAME: {
-        const auto it = m_stringConsts.find(expr.text);
-        if (it == m_stringConsts.end()) return false;
-        out = it->second;
-        return true;
+        return stringConstText(expr.text, out);
     }
     default: return false;
     }
+}
+
+bool Lowering::stringConstText(const std::string& name, std::string& out) const {
+    const auto typeIt = m_constTypes.find(name);
+    if (!typeIt || typeIt->second.kind != VType::ARRAY || typeIt->second.elemWidth != 8) {
+        return false;
+    }
+    const auto valueIt = m_constValues.find(name);
+    if (!valueIt) return false;
+    // The value of the null string is a placeholder
+    out = typeIt->second.width == 0 ? "" : stringTextOfConst(valueIt->second);
+    return true;
 }
 
 bool Lowering::evalCond(const Expr& expr, bool& value) const {
@@ -880,11 +925,13 @@ bool Lowering::evalCond(const Expr& expr, bool& value) const {
         }
         // The lowering picks the overload of an operand, or reports that none can be picked
         if (!overloadedTypes(*expr.a).empty() || !overloadedTypes(*expr.b).empty()) return false;
-        // A real never compares with an integer; the lowered operator reports it
+        // A real never compares with an integer; the lowered operator reports it. How vectors
+        // compare depends on their type and the packages in use, which the lowering knows.
         VType lhsType;
         VType rhsType;
         if (actualType(*expr.a, lhsType) && actualType(*expr.b, rhsType)
-            && (lhsType.kind == VType::REAL) != (rhsType.kind == VType::REAL)) {
+            && (lhsType.isVector() || rhsType.isVector()
+                || (lhsType.kind == VType::REAL) != (rhsType.kind == VType::REAL))) {
             return false;
         }
         double lhs = 0.0;
@@ -1301,9 +1348,9 @@ void Lowering::registerType(const TypeDecl& decl) {
     } else if (decl.kind != TypeDecl::SUBTYPE && type.typeName.empty()) {
         type.typeName = m_unitName.empty() ? decl.name : m_unitName + "." + decl.name;
     }
+    declareName(decl.name);  // The declaration hides a use-visible homograph
     m_types[decl.name] = type;
     m_ambiguousTypes.erase(decl.name);
-    declareName(decl.name);  // The declaration hides a use-visible homograph
 }
 
 //! A mode view takes its record's type; its leaves are the elements it lists, with those of
@@ -1409,13 +1456,13 @@ void Lowering::registerEnumType(FileLine* flp, const TypeDecl& decl, VType& type
     for (size_t i = 0; i < decl.literals.size(); ++i) {
         AstConst* const constp = new AstConst{flp, V3Number{flp, width, static_cast<uint32_t>(i)}};
         constp->dtypep(type.dtp);
+        // The literal is this unit's own, so it publishes and hides a use-visible homograph
+        declareName(decl.literals[i].first, true);
         const auto existing = m_enumConsts.find(decl.literals[i].first);
         if (existing != m_enumConsts.end() && existing->second->dtypep() != type.dtp) {
             m_ambiguousLiterals.insert(decl.literals[i].first);
         }
         m_enumConsts[decl.literals[i].first] = constp;
-        // The literal is this unit's own, so it publishes and hides a use-visible homograph
-        declareName(decl.literals[i].first);
     }
 }
 

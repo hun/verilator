@@ -241,6 +241,9 @@ VHDL implementation continues after it. A report or failing assertion of
 exits with a non-zero status. ``std.env.finish`` and ``std.env.stop`` both end
 the run with status zero; a status argument is ignored.
 
+A function whose call is folded, such as one that gives a constant its value,
+prints nothing: its reports, its assertions and the lines it writes are dropped.
+
 Text output and files
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -310,23 +313,23 @@ driver. ``V3Tristate`` combines output enables only.
 Not supported
 -------------
 
-These constructs are refused with a diagnostic: access and protected
-types, the ``textio`` forms listed above as refused; runtime ``'value`` and string parsing;
-physical objects; arrays and records with real elements that
-are variables or signals; and the floating-point
-package ``float_pkg``;
-user-defined resolution functions; allocators; multi-dimensional
-ports; ``linkage`` ports, ``disconnect`` and ``guarded`` signals; embedded
-other-language source; and general timing constructs. VHDL-2019 is outside the
-baseline except for mode views of a record (see below). A zero-width array is
-modeled as an empty value: whole-array assignments to one are a no-op, it takes
-no bits as an aggregate assignment target, a null string literal has a zero
-length and the bounds its index subtype gives it, and two null arrays compare by
-their lengths, so two of the same type are equal. A null ``unsigned`` or
-``signed`` compares like its numeric_std body, which reports false for ``=``. A
-slice with a static null range converted by ``to_integer`` gives 0 as
-numeric_std does. Using a zero-width value as a bit vector, such as indexing or
-slicing it, is not modeled.
+These constructs are refused with a diagnostic: access and protected types, the
+``textio`` forms listed above as refused; runtime ``'value`` and string
+parsing; signals and variables of a physical type such as ``time``; arrays and
+records with real elements that are variables or signals; and the
+floating-point package ``float_pkg``; user-defined resolution functions;
+allocators; ``linkage`` ports, ``disconnect`` and ``guarded`` signals; and
+embedded other-language source. VHDL-2019 is outside the baseline except for
+mode views of a record (see below). A zero-width array is modeled as an empty
+value: whole-array assignments to one are a no-op, it takes no bits as an
+aggregate assignment target, a null string literal has a zero length and the
+bounds its index subtype gives it, and two null arrays compare by their
+lengths, so two of the same type are equal. A null ``unsigned`` or ``signed``
+compares like its numeric_std body, which reports false for ``=``. A slice with
+a static null range converted by ``to_integer`` gives 0 as numeric_std does.
+``to_integer`` of a value outside the range of ``integer`` gives its low 32
+bits, where a VHDL simulator stops with an error. Using a zero-width value as a
+bit vector, such as indexing or slicing it, is not modeled.
 
 These are parsed and then refused: a resolution function in a subtype indication (only
 ``resolved`` on ``std_ulogic`` is known), a ``wait`` with a timeout, a ``wait on`` part of a signal,

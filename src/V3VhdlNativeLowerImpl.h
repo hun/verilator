@@ -65,6 +65,10 @@ struct AliasInfo final {
     const Expr* designatorp = nullptr;  // Aliased object, slice or subprogram
     VType type;  // Subtype of the alias; see hasType
     bool hasType = false;  // The alias has a subtype indication
+    // Where the designator is written, which gives its names their meaning
+    std::string unit;  // Package that publishes the alias, or empty
+    int part = -1;  // Index in m_localParts of the nested part that declares it, or -1
+    bool inlined = false;  // An inlined body declares it, whose scope is the current one
 };
 
 //! A signal a package declares. The variable lives in the package's own module, so
@@ -87,12 +91,13 @@ struct PackageInfo final {
     std::map<std::string, double> realConsts;  // Elaboration-time reals, by folded name
     std::vector<const SubprogramDecl*> subprograms;  // Prototypes and bodies, by declaration
     std::map<std::string, const ComponentDecl*> components;  // Folded name -> declaration
-    // Declarations only the body makes: private to it, but visible while a body it
-    // declares is inlined (IEEE 1076-2008 12.2)
-    std::vector<const SubprogramDecl*> bodySubprograms;
     std::vector<std::pair<std::string, std::string>> uses;  // Packages its `use` made visible
     std::vector<const AliasDecl*> subprogramAliases;  // Synonyms, re-registered on import
     std::vector<std::unique_ptr<AstConst>> owned;  // Owns the constants above
+    std::set<std::string> declared;  // Names the specification declares, which are the public ones
+    // What only the body declares: visible in the package's own bodies and to no user of the
+    // package (IEEE 1076-2008 12.2)
+    std::unique_ptr<PackageInfo> privatep;
 };
 
 struct PackageTable::Impl final {
@@ -365,13 +370,18 @@ class Lowering final {
         VType type;  // Resolved type of the name
         bool constant = false;  // A constant with a value only elaboration gives
     };
+    struct ScopeSave;
     //! A visible subprogram: its declaration and whether a process declared it
     struct SubprogramRef final {
         const SubprogramDecl* declp = nullptr;  // Declaration of the subprogram
-        bool processLocal = false;  // Declared inside a process
+        int part = -1;  // Index in m_localParts of the nested part that declares it, or -1
         int frame = -1;  // Active inline frame that owns it, or -1
         bool imported = false;  // Came from another unit, so a local homograph hides it
         bool ownSpec = false;  // This unit's own specification: the body completes it
+        std::string unit;  // Package or package instance that publishes it, or empty
+        //! What its body sees where a declarative part of an entity or process declares it.
+        //! The actual of a generic subprogram points into the lowering of the parent.
+        const ScopeSave* scopep = nullptr;
     };
     //! Module-level declarations a process hides, restored when it ends
     struct ScopeSave final {
@@ -395,50 +405,14 @@ class Lowering final {
         // Visible component declarations by folded name
         LayeredMap<std::map<std::string, const ComponentDecl*>> components;
         LayeredSet<std::set<std::string>> stdUses;  // Standard packages the clause names
+        LayeredMap<std::map<std::string, AliasInfo>> aliases;  // Visible aliases
+        LayeredSet<std::set<std::string>> imported;  // Names that came from a used package
     };
-    //! The declarations an inlined package body sees, frozen after importing its scope
-    struct InlineVisibility final {
-        LayeredMap<std::map<std::string, VarInfo>> scope;
-        LayeredMap<std::map<std::string, VType>> types;
-        LayeredSet<std::set<std::string>> ambiguousTypes;
-        LayeredSet<std::set<std::string>> ambiguousObjects;
-        LayeredSet<std::set<std::string>> ambiguousLiterals;
-        LayeredSet<std::set<std::string>> useImported;
-        LayeredMap<std::map<std::string, std::string>> objectFrom;
-        LayeredMap<std::map<std::string, int64_t>> consts;
-        LayeredMap<std::map<std::string, double>> realConsts;
-        LayeredMap<std::map<std::string, AstConst*>> constValues;
-        LayeredMap<std::map<std::string, VType>> constTypes;
-        LayeredMap<std::map<std::string, AstConst*>> enumConsts;
-        LayeredMap<std::map<std::string, std::vector<SubprogramRef>>> subprograms;
-        LayeredMap<std::map<std::string, const ComponentDecl*>> components;
-        LayeredSet<std::set<std::string>> stdUses;
+    //! What the bodies of a package see, valid only for the exports it came from
+    struct PackageScope final {
+        size_t serial = 0;  // Exports serial of the package table when it was built
+        ScopeSave scope;  // The declarations a body of the package sees
     };
-    //! A frozen visibility, valid only for the exports and the caller scope it came from
-    struct InlineVisibilityEntry final {
-        const PackageTable::Impl* packagesp = nullptr;  // The package table it came from
-        size_t serial = 0;  // Exports serial of that table when it was frozen
-        std::array<size_t, 15> baseIdentities{};  // The caller's frozen entries
-        InlineVisibility visibility;  // The declarations an inlined body sees
-    };
-    //! Identity of every layered table importPackage merges onto
-    std::array<size_t, 15> importBases() const {
-        return {m_scope.identity(),
-                m_types.identity(),
-                m_ambiguousTypes.identity(),
-                m_ambiguousObjects.identity(),
-                m_ambiguousLiterals.identity(),
-                m_useImported.identity(),
-                m_objectFrom.identity(),
-                m_consts.identity(),
-                m_constValues.identity(),
-                m_constTypes.identity(),
-                m_enumConsts.identity(),
-                m_subprograms.identity(),
-                m_components.identity(),
-                m_stdUses.identity(),
-                m_realConsts.identity()};
-    }
     //! One name bound during subprogram inlining: an expression value, or an lvalue
     struct InlineBinding final {
         AstNodeExpr* exprp = nullptr;  // Bound expression; cloned at each use
@@ -459,7 +433,6 @@ class Lowering final {
     //! An active inlining: the body, the scope its callee captures, and its bindings
     struct InlineFrame final {
         const SubprogramDecl* declp = nullptr;  // The subprogram body being inlined
-        ScopeSave entryScope;  // The caller's scope when the call was made
         ScopeSave liveScope;  // Grows with procedure locals
         InlineEnv* envp = nullptr;  // Bindings of this inlining
         //! Structure of the array the body returns, when every return agrees on it
@@ -478,6 +451,7 @@ class Lowering final {
     std::vector<FuncLoopTarget> m_funcLoopTargets;
     std::set<const SubprogramDecl*> m_inlineBodies;  // Recursion guard of procedures
     std::map<const SubprogramDecl*, int> m_functionDepth;  // Active inlinings of a function
+    std::set<std::string> m_foldedLines;  // Names of the line locals of folded functions
     int m_recursiveCalls = 0;  // Recursive inlinings under the outermost call
     //! Cost of the element writes folded into one inlined body; each rebuilds the local value
     int64_t m_funcWriteCost = 0;
@@ -493,6 +467,11 @@ class Lowering final {
     int m_concurrentProc = 0;  // Lowering a concurrent procedure call body
     bool m_passive = false;  // Lowering the entity statement part, which may not assign
     ScopeSave m_moduleScope;  // Module declarative part, hidden by processes
+    //! Scopes of the enclosing block, generate and process declarative parts, innermost last;
+    //! a subprogram such a part declares evaluates against it
+    std::deque<ScopeSave> m_localParts;
+    //! Subprograms bound to this unit's generics, by the folded name of the generic
+    std::map<std::string, SubprogramRef> m_genericActuals;
     int m_procVarSeq = 0;  // Disambiguates procedure local variables
     const VType* m_funcRetp = nullptr;  // Return-type context for function bodies
     // Signals and ports by folded name
@@ -563,7 +542,7 @@ class Lowering final {
     std::string m_unitName;  // Unit being emitted, which owns its deferred constants
     //! Counts the packages emitted into the table, so a frozen inline visibility of one
     //! knows whether the package exports changed after it was taken
-    size_t m_packageSerial = 0;
+    size_t m_packageSerial = 1;
     int m_blockDepth = 0;  // Block statements around the construct being emitted
     std::string m_entityName;  // Folded name of the entity whose architecture is emitted
     //! A pure function call the elaboration-time folders are evaluating: its formals
@@ -574,6 +553,8 @@ class Lowering final {
     struct PureCall final {
         std::map<std::string, ExprP> args;  // Formal values bound to the actuals, by folded name
         const SubprogramDecl* subp = nullptr;  // Subprogram being folded
+        ScopeSave callerScope;  // Restored when the fold ends
+        InlineEnv* callerInlinep = nullptr;  // Bindings restored when the fold ends
     };
     mutable std::vector<PureCall> m_pureCalls;  // Pure calls being folded, innermost last
     LayeredMap<std::map<std::string, VType>> m_types;  // Declared types by folded name
@@ -591,7 +572,6 @@ class Lowering final {
     //! The generic bindings of the instance whose port map lowers, so a port default
     //! that names the entity's own generics sees the values this instance binds
     GenericBindings m_instanceBindings;
-    std::map<std::string, std::string> m_stringConsts;  // Folded name to its text
     //! One value inside a subprogram that reads a file at elaboration
     struct FileVal final {
         int64_t i = 0;  // INTEGER value, or a line's read cursor
@@ -606,7 +586,7 @@ class Lowering final {
     };
     using FileVals = std::map<std::string, FileVal>;
     using FileReaders = std::map<std::string, FileReader>;
-    AstNodeExpr* evalFileInit(const SubprogramDecl& subp, const Expr& call);
+    AstNodeExpr* evalFileInit(const SubprogramDecl& subp, const Expr& call, const ScopeSave& base);
     bool evalFileExpr(const Expr& expr, FileVal& out, FileVals& vals, FileReaders& files);
     bool evalFileStmts(const std::vector<StmtP>& stmts, FileVal& result, bool& returned,
                        bool& exited, FileVals& vals, FileReaders& files);
@@ -690,7 +670,7 @@ class Lowering final {
     const PackageTable::Impl* m_packagesp = nullptr;  // Packages visible to this unit
     AstPackage* m_pkgp = nullptr;  // Package whose signals are being emitted
     std::map<std::string, PackageSignal> m_packageSignals;  // Signals of the package emitted
-    std::set<std::string> m_imported;  // Names that came from a used package
+    LayeredSet<std::set<std::string>> m_imported;  // Names that came from a used package
     // Names a `use` clause or a selected name made visible; a package does not re-export
     // them (IEEE 1076-2008 12.4)
     LayeredSet<std::set<std::string>> m_useImported;
@@ -699,15 +679,10 @@ class Lowering final {
     LayeredMap<std::map<std::string, std::string>> m_objectFrom;
     // Names more than one `use` clause made visible; a reference to one is an error
     LayeredSet<std::set<std::string>> m_ambiguousObjects;
-    //! Frozen inline visibilities by package name; see importInlineScope
-    std::map<std::string, InlineVisibilityEntry> m_inlineVisibilities;
+    std::map<std::string, PackageScope> m_packageScopes;  // Built by packageScope
+    std::map<const EntityUnit*, ScopeSave> m_entityScopes;  // Built by entityScope
     LayeredSet<std::set<std::string>> m_ambiguousTypes;  // Type names from two packages
     LayeredSet<std::set<std::string>> m_ambiguousLiterals;  // Literals from two types
-    bool m_stdLogicSigned = false;  // `use ieee.std_logic_signed.all` is in effect
-    bool m_stdLogicUnsigned = false;  // `use ieee.std_logic_unsigned.all` is in effect
-    bool m_stdLogicArith = false;  // `use ieee.std_logic_arith.all` is in effect
-    bool m_numericStdUnsigned = false;  // `use ieee.numeric_std_unsigned.all`
-    bool m_numericStdSigned = false;  // `use ieee.numeric_std_signed.all`
     //! Standard packages the unit's `use` clauses name, as `pkg` for `.all` or `pkg.decl`
     LayeredSet<std::set<std::string>> m_stdUses;
     //! Element structure of an array dtype, including a function result's return type
@@ -723,7 +698,7 @@ class Lowering final {
     std::map<const Expr*, LoweredType> m_exprTypes;
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
     std::vector<AstNode*> m_firstRuns;  // What each process does at time zero
-    std::map<std::string, AliasInfo> m_aliases;  // Aliases visible in the unit, by folded name
+    LayeredMap<std::map<std::string, AliasInfo>> m_aliases;  // Aliases visible in the unit
     // Port associations of an instance whose entity has view ports, one per element
     std::map<const Concurrent*, std::vector<PortAssoc>> m_viewAssocs;
     mutable std::set<std::string> m_aliasBusy;  // Aliases being expanded (recursion guard)
@@ -1006,16 +981,18 @@ class Lowering final {
     AstNodeExpr* bitConst(FileLine* flp, char bit) const {
         return makeBitsConst(flp, findBasic(flp, VBasicDTypeKwd::LOGIC), std::string(1, bit));
     }
+    //! Whether `use ieee.<package>.all` is in effect
+    bool usesStd(const char* package) const { return m_stdUses.count(package) != 0; }
     //! A std_logic_vector that std_logic_signed makes a two's complement number
     bool isSignedLogicVector(const VType& type) const {
-        return m_stdLogicSigned && !m_stdLogicUnsigned && type.isPredefinedVector()
-               && type.kwd == VBasicDTypeKwd::LOGIC;
+        return usesStd("std_logic_signed") && !usesStd("std_logic_unsigned")
+               && type.isPredefinedVector() && type.kwd == VBasicDTypeKwd::LOGIC;
     }
     //! A std_logic_vector that std_logic_unsigned or numeric_std_unsigned makes an
     //! unsigned number in the arithmetic and relational operators
     bool isUnsignedLogicVector(const VType& type) const {
-        return (m_stdLogicUnsigned || m_numericStdUnsigned) && type.isPredefinedVector()
-               && type.kwd == VBasicDTypeKwd::LOGIC;
+        return (usesStd("std_logic_unsigned") || usesStd("numeric_std_unsigned"))
+               && type.isPredefinedVector() && type.kwd == VBasicDTypeKwd::LOGIC;
     }
     //! Like resizeExpr, but widening copies the sign bit whatever the operand's type
     AstNodeExpr* signExtendExpr(AstNodeExpr* exprp, const VType& to, FileLine* flp) const {
@@ -1107,12 +1084,32 @@ class Lowering final {
     //! Make a package visible; `only` names one declaration to import instead. `direct`
     //! records the import against `use` clauses, so two of them can make a name ambiguous
     void importPackage(const std::string& name, const std::string& only = "", bool direct = false);
-    void importInlineScope(const std::string& name);
+    void importInfo(const PackageInfo& info, const std::string& name, const std::string& only,
+                    bool direct);
+    //! What the bodies of a package or package instance see
+    const ScopeSave& packageScope(const std::string& name) const;
+    const ScopeSave& entityScope(const EntityUnit& entity) const;
+    //! What the body and the declaration of a visible subprogram see
+    const ScopeSave& declaredScope(const SubprogramRef& ref) const;
+    //! Makes the scope an alias is declared in current, for its designator; a const folder
+    //! may use it too, as the tables are the same again afterwards
+    class AliasScope final {
+        Lowering& m_lowering;  // Lowering whose scope is switched
+        const ScopeSave m_saved;  // Scope to return to
+        InlineEnv* const m_inlinep;  // Bindings to return to
+
+    public:
+        AliasScope(const Lowering& lowering, const AliasInfo& alias);
+        ~AliasScope();
+    };
     //! True when two use clauses left this non-overloadable name not directly visible
     //! (IEEE 1076-2008 12.4); reports the error at the reference and returns true
     bool rejectAmbiguous(FileLine* flp, const std::string& folded, const std::string& spelling);
     //! A declaration hides a use-visible homograph and the ambiguity between such homographs
-    void declareName(const std::string& folded);
+    //! (IEEE 1076-2008 12.4). A subprogram or literal overloads the ones already visible
+    void declareName(const std::string& folded, bool overloadable = false);
+    //! Remove a name from the object and type tables, leaving what it may overload
+    void eraseObject(const std::string& folded);
     //! Record integer constants that a type declaration may depend on
     void preScanIntConstants(const std::vector<Decl>& decls);
     //! A constant whose value is known only at run time, such as one initialized from a
@@ -1219,10 +1216,13 @@ class Lowering final {
     bool evalInt(const Expr& expr, int64_t& value) const;
     bool evalIntName(const Expr& expr, int64_t& value) const;
     bool evalIntAttribute(const Expr& expr, int64_t& value) const;
+    bool evalAttrArgument(const Expr& expr, const VType& type, int64_t& value) const;
     bool evalIntBinary(const Expr& expr, int64_t& value) const;
     bool evalIntIndex(const Expr& expr, int64_t& value) const;
     //! Text of a string operand whose characters are fixed at elaboration
     bool stringOperandText(const Expr& expr, std::string& out) const;
+    //! Text of a string constant or string generic visible here
+    bool stringConstText(const std::string& name, std::string& out) const;
     //! Evaluate a locally static real-valued expression
     bool evalReal(const Expr& expr, double& value) const;
     //! A real constant visible here, with its value when `value` is given
@@ -1660,6 +1660,8 @@ class Lowering final {
     AstNodeExpr* makeNow(FileLine* flp);
     static bool checkLiteralElements(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerBitStringLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
+    //! Report a name that nothing visible declares
+    AstNodeExpr* unknownName(const Expr& expr) const;
     AstNodeExpr* lowerName(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerQualification(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerUnary(FileLine* flp, const Expr& expr, const VType* contextp);
@@ -1781,7 +1783,24 @@ class Lowering final {
             , m_saved{lowering.saveScope()} {}
         ~ScopeGuard() { m_lowering.restoreScope(m_saved); }
     };
-    void emitProcessDecls(const Process& process);
+    //! A nested declarative part: its declarations last until the end of the guard
+    class LocalPart final {
+        Lowering& m_lowering;  // Lowering whose part this is
+        const ScopeGuard m_guard;  // Hides the part's declarations again
+
+    public:
+        explicit LocalPart(Lowering& lowering)
+            : m_lowering{lowering}
+            , m_guard{lowering} {
+            m_lowering.m_localParts.emplace_back();
+        }
+        ~LocalPart() { m_lowering.m_localParts.pop_back(); }
+        //! Where the part is in m_localParts, for the subprograms it declares
+        int index() const { return static_cast<int>(m_lowering.m_localParts.size()) - 1; }
+        //! The part's subprograms see what it has declared so far (IEEE 1076-2008 12.2)
+        void declared() { m_lowering.m_localParts.back() = m_lowering.saveScope(); }
+    };
+    void emitProcessDecls(LocalPart& part, const Process& process);
     AstNodeStmt* lowerFor(const Stmt& stmt);
     AstNodeStmt* lowerForRuntime(const Stmt& stmt);
     //! Append the format text of one part of a report message; false when the part has
@@ -1896,7 +1915,6 @@ class Lowering final {
     const VType* discreteRangeType(const Expr& expr) const;
     bool typeOfDesignator(const Expr& expr, VType& out) const;
     bool packageNameOf(const Expr& prefix, std::string& name) const;
-    std::string bodyScopeUnit(const Expr& call, const SubprogramDecl& subp) const;
     AstNodeExpr* lowerAlias(const Expr& nameExpr, bool write);
     void registerAlias(const AliasDecl& alias);
     void registerSubprogramAlias(const AliasDecl& alias);
@@ -1935,17 +1953,22 @@ class Lowering final {
     AstNodeStmt* lowerSelectedCase(SelectedLowering& ctx);
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);
-    void emitLocalDecls(const std::vector<Decl>& decls, const std::vector<TypeDecl>& types,
-                        const char* prefix, std::set<std::string> declared = {});
+    void emitLocalDecls(LocalPart& part, const std::vector<Decl>& decls,
+                        const std::vector<TypeDecl>& types,
+                        const std::vector<SubprogramDecl>& subprograms, const char* prefix,
+                        std::set<std::string> declared = {});
     //! Values of a block's generic actuals, evaluated in the enclosing scope
     bool bindBlockGenericActuals(const Concurrent& conc, std::map<std::string, int64_t>& values);
     //! A name declared in a block hides the outer name it shares, in every table
     void hideOuterName(const std::string& folded);
-    //! A nested declarative part's constant hides an outer constant of its name
-    //! (IEEE 1076-2008 12.3)
-    void hideOuterConstants(const Decl& decl, std::set<std::string>& declared);
-    void hideTypedConstants(const std::vector<Decl>& decls, const std::vector<TypeDecl>& types,
-                            std::set<std::string>& declared);
+    //! The names a nested declarative part declares hide outer ones when they are declared
+    //! (IEEE 1076-2008 12.3). A second declaration in one part stays a duplicate, for which
+    //! `declared` holds the names the part has declared so far
+    void hideOuterNames(const Decl& decl, std::set<std::string>& declared);
+    void emitLocalTypes(LocalPart& part, const std::vector<Decl>& decls,
+                        const std::vector<TypeDecl>& types,
+                        const std::vector<SubprogramDecl>& subprograms,
+                        std::set<std::string>& declared);
     //! Declare a block's generics in its scope, taking unassociated ones from their defaults
     bool declareBlockGenerics(const Concurrent& conc,
                               const std::map<std::string, int64_t>& values);
@@ -2055,10 +2078,8 @@ class Lowering final {
     //! Emit the asynchronous-reset flip-flop idiom as an edge-triggered always, whose
     //! sensitivity then carries the clock. False when the process is not that idiom.
     bool lowerFlopIdiom(const Process& process);
-    void registerSubprograms(const std::vector<SubprogramDecl>& decls, int frame,
-                             bool processLocal = false);
+    void registerSubprograms(const std::vector<SubprogramDecl>& decls, int frame, int part = -1);
     void registerComponents(const std::vector<ComponentDecl>& components);
-    void setScope(const ScopeSave& saved);
     bool subprogramMatches(const Expr& call, const SubprogramDecl& sub, std::string& why) const;
     static std::vector<std::pair<const FormalDecl*, std::string>>
     formalSlots(const SubprogramDecl& sub);
@@ -2120,7 +2141,7 @@ class Lowering final {
     bool actualTypeIndex(const Expr& expr, VType& out) const;
     bool actualTypeAttr(const Expr& expr, VType& out) const;
     bool actualTypeCall(const Expr& expr, VType& out) const;
-    bool formalType(const TypeSpec& spec, VType& out) const;
+    bool formalType(const TypeSpec& spec, VType& out, const ScopeSave* scopep = nullptr) const;
     static bool typesMatch(const VType& formal, const VType& actual);
     static bool sameBaseType(const VType& lhs, const VType& rhs);
     static bool kindAccepts(VType::Kind formal, VType::Kind actual);
@@ -2138,27 +2159,34 @@ class Lowering final {
                                 const VType& bLowered) const;
     //! Whether two operands of a relational operator have related base types
     bool relationalOperandsConform(const Expr& a, const Expr& b) const;
-    bool formalsAccept(const Expr& call, const SubprogramDecl& sub) const;
-    bool formalsExact(const Expr& call, const SubprogramDecl& sub) const;
+    bool formalsAccept(const Expr& call, const SubprogramRef& ref) const;
+    bool formalsExact(const Expr& call, const SubprogramRef& ref) const;
     bool userDeclarationShadows(const Expr& call) const;
     std::vector<const SubprogramRef*> visibleSubprograms(const std::string& name) const;
     const SubprogramDecl* resolveCall(const Expr& call, bool function,
                                       const SubprogramRef** foundpp = nullptr,
                                       const VType* contextp = nullptr);
     bool choosesByResult(const Expr& expr) const;
-    const VType* baseContext(const Expr& expr, const TypeSpec& mark, VType& base) const;
-    std::vector<const SubprogramDecl*> userOperators(const Expr& expr,
-                                                     const VType* contextp) const;
+    const VType* baseContext(const Expr& expr, const TypeSpec& mark, VType& base,
+                             const ScopeSave* scopep = nullptr) const;
+    std::vector<const SubprogramRef*> userOperators(const Expr& expr, const VType* contextp) const;
     bool userOperatorType(const Expr& expr, VType& out, bool& decided) const;
     AstNodeExpr* lowerUserOperator(const Expr& expr, const VType* contextp, bool& found);
+    //! Bind a name of the callee, over an enclosing name of the same spelling it hides
+    static void bindName(InlineEnv& env, const std::string& name, InlineBinding&& binding);
+    //! The formals hide what the scope of the declaration calls by their names, so a value
+    //! known only at run time is not mistaken for a constant (IEEE 1076-2008 12.3)
+    void hideFormals(const SubprogramDecl& subp);
     void captureBaseFor(const SubprogramRef& ref, ScopeSave& base, InlineEnv& env);
     AstNodeExpr* inlineBinding(FileLine* flp, const std::string& name, bool write) const;
-    bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, InlineEnv& env,
-                               AstNodeStmt*& prologsp, AstNodeStmt*& epilogsp, bool lvalueFormals,
-                               bool concurrent);
+    bool evalFormalDecls(const SubprogramDecl& sub, const std::set<std::string>& given,
+                         const ScopeSave& base, InlineEnv& env,
+                         std::map<const FormalDecl*, VType>& types, InlineEnv& defaults);
+    bool bindSubprogramFormals(const Expr& call, const SubprogramDecl& sub, const ScopeSave& base,
+                               InlineEnv& env, AstNodeStmt*& prologsp, AstNodeStmt*& epilogsp,
+                               bool lvalueFormals, bool concurrent);
     AstNodeExpr* lowerFunctionCall(const Expr& call, const VType* contextp,
-                                   const SubprogramDecl* forcedp = nullptr);
-    bool visibleRef(const SubprogramDecl* declp, SubprogramRef& out) const;
+                                   const SubprogramRef* forcedp = nullptr);
     bool bindFunctionLocals(const SubprogramDecl& subp, InlineEnv& env);
     void noteReturnedType(InlineFrame& frame, const Expr& value, AstNodeExpr* valuep);
     AstNodeExpr* adoptCallResultType(AstNodeExpr* resultp, const SubprogramDecl& subp,
@@ -2220,7 +2248,8 @@ class Lowering final {
         bool reports = false;  // A report or assert, which a fold has nowhere to place
         bool bulky = false;  // A loop or conditional element write, which a fold enlarges
     };
-    static StatementBody statementBody(const SubprogramDecl& subp);
+    bool isLineOutput(const Stmt& stmt) const;
+    StatementBody statementBody(const SubprogramDecl& subp) const;
     //! Bind the non-trivial actuals of a function call to variables; false if all fold
     bool materializeActuals(const SubprogramDecl& subp, InlineEnv& env, AstNodeStmt*& prologsp);
     //! `uniform` of ieee.math_real: its seed steps and the real result
@@ -2343,7 +2372,7 @@ public:
     void emitPackageSignal(const PackageUnit& pkg, const Decl& decl, const std::string& pubName,
                            const PackageTable::Impl& table);
     void completeDeferredConsts();
-    PackageInfo publishedInfo(const PackageUnit& pkg);
+    PackageInfo publishedInfo(const PackageUnit& pkg, const PackageInfo* specp);
     void instantiatePackage(const std::vector<PackageUnit>& packages, const PackageInstance& inst,
                             PackageTable::Impl& table);
 };

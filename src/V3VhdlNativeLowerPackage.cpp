@@ -155,11 +155,6 @@ void Lowering::emitConstant(const std::vector<std::pair<std::string, std::string
             std::unique_ptr<AstConst>(last ? constp : constp->cloneTree(false)));
         m_constValues[name.first] = m_ownedConsts.back().get();
         m_constTypes[name.first] = constType;
-        // A string value's text is what a string generic or a comparison needs, and a
-        // constant can be bound to a generic just as a generic can be forwarded
-        if (constType.kind == VType::ARRAY && constType.elemWidth == 8) {
-            m_stringConsts[name.first] = stringTextOfConst(m_ownedConsts.back().get());
-        }
     }
 }
 
@@ -225,14 +220,17 @@ bool Lowering::resolveConstantType(const TypeSpec& type, const Expr& init, FileL
     } else if (type.mark == "string" && !type.hasRange && type.constraintMark.empty()) {
         // An unconstrained string takes its bounds from a static expression too, such as
         // the image of a value, so the value is folded before the type is fixed
-        VType base;
-        valuep = lowerExpr(init, baseContext(init, type, base));
+        VType base = stringType(flp, 0);
+        base.intLow = 1;
+        constrainAggregateType(init, base);
+        const bool bounded = base.width > 0;
+        valuep = lowerExpr(init, bounded ? &base : baseContext(init, type, base));
         if (!valuep) return false;
         if (AstConst* const foldedp = foldStatic(valuep)) {
             if (foldedp != valuep) valuep->deleteTree();
             valuep = foldedp;
         }
-        constType = stringType(flp, valuep->width() / 8);
+        constType = bounded ? base : stringType(flp, valuep->width() / 8);
         intConstant = false;
     } else if (isUnconstrainedVectorMark(type)) {
         // An unconstrained vector constant takes its bounds from its initial value

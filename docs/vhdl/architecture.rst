@@ -145,7 +145,9 @@ Member                                                  Meaning
 ``m_consts``, ``m_preConsts``                           Integer constants, folded and pre-scanned
 ``m_realConsts``, ``m_enumConsts``                      Real and enumeration constants
 ``m_subprograms``                                       Subprograms visible now, by name and frame
-``m_moduleScope``                                       The scope an inlined body evaluates against
+``m_moduleScope``                                       The scope of the unit's declarative part
+``m_localParts``                                        The scopes of the enclosing nested parts
+``m_packageScopes``                                     What the bodies of each package see
 ``m_loops``                                             Active loops, for ``exit`` and ``next``
 ``m_initial``                                           Lowering a time-zero prefix
 ``m_varVals``                                           Inline bindings of a called subprogram
@@ -170,13 +172,24 @@ package body is deferred to the body's pass. One that reads a signal does not
 fold: it becomes a variable set in an ``AstInitialStatic`` at its place among the
 declarations. The time-zero run of every process is emitted after all of them.
 
-**Subprograms.** ``registerSubprograms`` records each declaration with the frame
-it belongs to; ``visibleSubprograms`` returns the innermost frame's
-declarations, so a nested declaration hides an outer one. A pure function with a
+**Scopes.** A ``ScopeSave`` holds every name table, so ``restoreScope`` changes
+what all names mean at once. A subprogram body, the types and defaults of its
+formals, and the designator of an alias see what is visible at their declaration,
+whoever uses them: ``declaredScope`` gives that scope for a visible subprogram. For
+one of a package it is ``packageScope``, built from empty tables out of the
+package's own declarations and its ``use`` clauses, once for all calls. A
+``SubprogramRef`` names the package or the package instance it came from, as the
+instances of a generic package share their declarations. ``PackageInfo`` keeps
+what only the body declares apart, so no ``use`` clause imports it.
+The interface of an instantiated entity is read in its ``entityScope`` likewise.
+
+**Subprograms.** ``registerSubprograms`` records each declaration with the frame or
+the nested part it belongs to; ``visibleSubprograms`` leaves out a declaration that
+a homograph in an inner region hides. A pure function with a
 body is inlined by ``pushPureCall``: its formals are bound to the actuals and
 the body is folded by the statement evaluator, which is how a function call ends
 up in a constant, a range or a generate condition. A body holding a ``report``
-or ``assert`` is not folded, since its statement has to run once per call: a
+or ``assert``, or writing a line, is not folded, since its statement has to run once per call: a
 call from a process or a concurrent statement expands it as statements instead.
 Selection among several declarations of the same name is by the types of the
 actuals and then by the type the context expects, and only to choose: a

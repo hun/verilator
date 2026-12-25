@@ -274,21 +274,23 @@ entity's emitted tree.
   types, package imports or cross-language hierarchical references.
 - Source layout: lexer, parser/AST, package elaboration, and seven lowering
   units (``types``, ``expr``, ``stmt``, ``subprog``, ``process``,
-  ``package``, ``elab``) with two private headers. The largest unit is
-  ~4.2k lines; the ``Lowering`` class declaration is ~1.5k lines.
-- Frontend total is ~23.2k lines in 21 files. Against base ``53a72711`` the
-  branch is about 490 commits, 1332 files, ~71k insertions (including
+  ``package``, ``elab``, ``fixed``, ``textio``) with private headers. The
+  largest unit is ~5.2k lines; the ``Lowering`` class declaration is ~2k
+  lines.
+- Frontend total is ~31.2k lines in 22 files. Against base ``9152beae6``
+  the branch is about 670 commits, 2568 files, ~112k insertions (including
   tests).
 
 7. Evidence
 ===========
 
-- 514 regression drivers, 118 diagnostic/tree goldens, 514 ``.vhdl``
-  fixtures, 336 value-checked C++ harnesses.
-- Full VHDL suite (``t_vhdl*``, ``--vlt``): 514 passed / 0 failed in ~25 s
-  on 8 jobs locally. Both distribution tests (``t_dist_test_style``,
-  ``t_dist_copyright``) pass. The suite needs only the built Verilator and
-  a C++ compiler; no test invokes GHDL or nvc.
+- 889 regression drivers, 402 diagnostic/tree goldens, 878 ``.vhdl``
+  fixtures, 340 value-checked C++ harnesses.
+- Full VHDL suite (``t_vhdl*``, ``--vlt``): 889 passed / 0 failed in ~1
+  min on 4 jobs locally. The distribution tests ``t_dist_test_style``,
+  ``t_dist_copyright``, ``t_dist_cppstyle``, ``t_dist_whitespace`` and
+  ``t_dist_cpp_members`` pass. The suite needs only the built Verilator
+  and a C++ compiler; no test invokes GHDL or nvc.
 - ``nodist/vhdl_cross_check.py`` runs the tests of GHDL and NVC through all
   three tools and reports where both references agree and Verilator does not.
 
@@ -377,10 +379,10 @@ trace comparisons against GHDL 7.0.0-dev were not repeated for this table):
      - The potato core and SoC, which runs a freestanding C program, and
        the T65
 
-In total 88 of 88 testcases simulate with every check passing. The
-corpus testcases are not independent evidence of correctness: they were
-written against this frontend, and the ones that compare a trace against
-GHDL are the stronger check.
+In total 88 of 88 testcases simulate with every check
+passing. The corpus testcases are not independent evidence of correctness:
+they were written against this frontend, and the ones that compare a trace
+against GHDL are the stronger check.
 
 The corpus repository is not yet public, so these results cannot be
 reproduced from a Verilator checkout. Publishing it is part of the
