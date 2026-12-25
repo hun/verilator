@@ -1,0 +1,3 @@
+%Error-UNSUPPORTED: t/t_vhdl_const_hide_unsup.vhdl:20:14: Unsupported: VHDL constant that an earlier declaration reads and a type names, with an outer constant of its name.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

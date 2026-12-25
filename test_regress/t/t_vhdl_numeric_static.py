@@ -20,6 +20,8 @@ test.file_grep(test.run_log_filename, r'len 4 3')
 test.file_grep(test.run_log_filename, r': 4\n')
 test.file_grep(test.run_log_filename, r'val 5 -3')
 test.file_grep(test.run_log_filename, r'str 3 0110!')
+test.file_grep(test.run_log_filename, r'neg -3 -3 -3')
+test.file_grep(test.run_log_filename, r'hex 1100 1010----XXXX!')
 test.file_grep(test.run_log_filename, r'done')
 
 test.passes()

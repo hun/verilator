@@ -2275,7 +2275,7 @@ bool Lowering::appendStaticReportText(const Expr& expr, std::string& fmt) {
         appendFormatText(fmt, text);
         return true;
     }
-    case Expr::BITS_LIT: appendFormatText(fmt, expr.bits); return true;
+    case Expr::BITS_LIT: appendFormatText(fmt, expr.spelling); return true;
     case Expr::CHAR_LIT: appendFormatText(fmt, std::string(1, expr.charValue)); return true;
     case Expr::PAREN: return expr.a && appendStaticReportText(*expr.a, fmt);
     case Expr::BINARY:

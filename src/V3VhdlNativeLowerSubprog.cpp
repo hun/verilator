@@ -47,6 +47,7 @@ namespace vhdlnative {
 void Lowering::setScope(const ScopeSave& saved) {
     m_scope = saved.scope;
     m_consts = saved.consts;
+    m_realConsts = saved.realConsts;
     m_types = saved.types;
     m_ambiguousTypes = saved.ambiguousTypes;
     m_ambiguousObjects = saved.ambiguousObjects;

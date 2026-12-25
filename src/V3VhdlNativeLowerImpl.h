@@ -379,6 +379,7 @@ class Lowering final {
         LayeredMap<std::map<std::string, int64_t>> consts;  // Integer constants
         // Integer constants visible while registering types
         LayeredMap<std::map<std::string, int64_t>> preConsts;
+        LayeredMap<std::map<std::string, double>> realConsts;  // Real constants
         LayeredMap<std::map<std::string, VType>> types;  // Declared types by folded name
         LayeredSet<std::set<std::string>> ambiguousTypes;  // Type names from two packages
         // Objects more than one use clause made visible, and the package each name came from
@@ -405,6 +406,7 @@ class Lowering final {
         LayeredSet<std::set<std::string>> useImported;
         LayeredMap<std::map<std::string, std::string>> objectFrom;
         LayeredMap<std::map<std::string, int64_t>> consts;
+        LayeredMap<std::map<std::string, double>> realConsts;
         LayeredMap<std::map<std::string, AstConst*>> constValues;
         LayeredMap<std::map<std::string, VType>> constTypes;
         LayeredMap<std::map<std::string, AstConst*>> enumConsts;
@@ -416,11 +418,11 @@ class Lowering final {
     struct InlineVisibilityEntry final {
         const PackageTable::Impl* packagesp = nullptr;  // The package table it came from
         size_t serial = 0;  // Exports serial of that table when it was frozen
-        std::array<size_t, 14> baseIdentities{};  // The caller's frozen entries
+        std::array<size_t, 15> baseIdentities{};  // The caller's frozen entries
         InlineVisibility visibility;  // The declarations an inlined body sees
     };
     //! Identity of every layered table importPackage merges onto
-    std::array<size_t, 14> importBases() const {
+    std::array<size_t, 15> importBases() const {
         return {m_scope.identity(),
                 m_types.identity(),
                 m_ambiguousTypes.identity(),
@@ -434,7 +436,8 @@ class Lowering final {
                 m_enumConsts.identity(),
                 m_subprograms.identity(),
                 m_components.identity(),
-                m_stdUses.identity()};
+                m_stdUses.identity(),
+                m_realConsts.identity()};
     }
     //! One name bound during subprogram inlining: an expression value, or an lvalue
     struct InlineBinding final {
@@ -536,7 +539,7 @@ class Lowering final {
     //! Integer constants needed while registering types, before full declaration emission
     LayeredMap<std::map<std::string, int64_t>> m_preConsts;
     //! Elaboration-time real constants by folded name
-    std::map<std::string, double> m_realConsts;
+    LayeredMap<std::map<std::string, double>> m_realConsts;
     //! A package specification constant whose initializer calls a subprogram with no body
     //! yet: the body's pass completes it
     struct DeferredConst final {
@@ -1910,11 +1913,16 @@ class Lowering final {
     void emitConcurrent(const Concurrent& conc);
     void emitGenerateFor(const Concurrent& stmt);
     void emitLocalDecls(const std::vector<Decl>& decls, const std::vector<TypeDecl>& types,
-                        const char* prefix);
+                        const char* prefix, std::set<std::string> declared = {});
     //! Values of a block's generic actuals, evaluated in the enclosing scope
     bool bindBlockGenericActuals(const Concurrent& conc, std::map<std::string, int64_t>& values);
     //! A name declared in a block hides the outer name it shares, in every table
     void hideOuterName(const std::string& folded);
+    //! A nested declarative part's constant hides an outer constant of its name
+    //! (IEEE 1076-2008 12.3)
+    void hideOuterConstants(const Decl& decl, std::set<std::string>& declared);
+    void hideTypedConstants(const std::vector<Decl>& decls, const std::vector<TypeDecl>& types,
+                            std::set<std::string>& declared);
     //! Declare a block's generics in its scope, taking unassociated ones from their defaults
     bool declareBlockGenerics(const Concurrent& conc,
                               const std::map<std::string, int64_t>& values);

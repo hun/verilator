@@ -131,7 +131,14 @@ architecture sim of t is
     return x & "!";
   end function;
 
+  -- A subtype narrower than integer, to print as a signed value
+  subtype small is integer range 0 to 15;
+  constant C_SMALL : small := 15;
+  constant C_NEG : integer := -3;
+
   signal b : std_logic := '1';
+  signal v : signed(3 downto 0) := "0111";
+  signal x : unsigned(3 downto 0) := "1111";
 begin
   slv_unsigned_i : entity work.slv_unsigned;
   slv_signed_i : entity work.slv_signed;
@@ -160,6 +167,25 @@ begin
     report integer'image(len(std_logic_vector'("0111")));
     report "val " & integer'image(value("0101")) & " " & integer'image(negative("1101"));
     report "str " & integer'image(slen("01" & "1")) & " " & cat("01" & "10");
+    -- The ordering matching operators truncate the integer, as ?= does
+    assert (x ?< 17) = '0' and (x ?> 17) = '1' and (17 ?> x) = '0'
+      report "matching unsigned" severity failure;
+    assert (v ?< 9) = '0' and (v ?<= -9) = '1' and (v ?>= 23) = '1'
+      report "matching signed" severity failure;
+    assert minimum(x, 20) = "0100" and minimum(20, x) = "0100" and maximum(20, x) = "1111"
+      report "minimum, maximum unsigned" severity failure;
+    assert minimum(v, 9) = "1001" and maximum(-9, v) = "0111"
+      report "minimum, maximum signed" severity failure;
+    assert to_integer(minimum(20, x)) = 4 report "minimum as a value" severity failure;
+    assert to_string(C_NEG) = "-3" and to_string(0 - 7) = "-7" and to_string(C_SMALL) = "15"
+      report "to_string" severity failure;
+    report "neg " & to_string(C_NEG) & " " & to_string(negative("1101")) & " "
+      & integer'image(C_NEG);
+    -- A bit string is a string of its digits, as written
+    assert cat(x"A") = "1010!" and cat(b"0LHz") = "0LHz!" and cat(x"Z-") = "ZZZZ----!"
+      and cat(6x"a") = "001010!" and slen(o"7") = 3
+      report "bit string actual" severity failure;
+    report "hex " & x"C" & " " & cat(x"a-X");
     report "done";
     wait;
   end process;

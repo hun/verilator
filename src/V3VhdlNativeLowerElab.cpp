@@ -380,9 +380,10 @@ void Lowering::importInlineScope(const std::string& name) {
     UASSERT(!m_scope.pending() && !m_types.pending() && !m_ambiguousTypes.pending()
                 && !m_ambiguousLiterals.pending() && !m_consts.pending()
                 && !m_constValues.pending() && !m_constTypes.pending() && !m_enumConsts.pending()
-                && !m_subprograms.pending() && !m_components.pending() && !m_stdUses.pending(),
+                && !m_subprograms.pending() && !m_components.pending() && !m_stdUses.pending()
+                && !m_realConsts.pending(),
             "VHDL inline scope import onto a table written since its snapshot");
-    const std::array<size_t, 14> callerBases = importBases();
+    const std::array<size_t, 15> callerBases = importBases();
     const std::string cacheKey = m_unitName + "\n" + name;
     if (m_packagesp) {
         const auto cachedIt = m_inlineVisibilities.find(cacheKey);
@@ -398,6 +399,7 @@ void Lowering::importInlineScope(const std::string& name) {
                 m_useImported = entry.visibility.useImported;
                 m_objectFrom = entry.visibility.objectFrom;
                 m_consts = entry.visibility.consts;
+                m_realConsts = entry.visibility.realConsts;
                 m_constValues = entry.visibility.constValues;
                 m_constTypes = entry.visibility.constTypes;
                 m_enumConsts = entry.visibility.enumConsts;
@@ -439,6 +441,7 @@ void Lowering::importInlineScope(const std::string& name) {
     entry.visibility.ambiguousTypes = m_ambiguousTypes.snapshot();
     entry.visibility.ambiguousLiterals = m_ambiguousLiterals.snapshot();
     entry.visibility.consts = m_consts.snapshot();
+    entry.visibility.realConsts = m_realConsts.snapshot();
     entry.visibility.constValues = m_constValues.snapshot();
     entry.visibility.constTypes = m_constTypes.snapshot();
     entry.visibility.enumConsts = m_enumConsts.snapshot();
@@ -568,7 +571,7 @@ PackageInfo Lowering::publishedInfo(const PackageUnit& pkg) {
     info.constTypes = m_constTypes.materialize();
     info.enumConsts = m_enumConsts.materialize();
     info.ambiguousLiterals = m_ambiguousLiterals.materialize();
-    info.realConsts = std::move(m_realConsts);
+    info.realConsts = m_realConsts.materialize();
     info.owned = std::move(m_ownedConsts);
     info.signals = std::move(m_packageSignals);
     // A package publishes only what it declares: a `use` clause of its context or
@@ -2823,14 +2826,61 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     return cellp;
 }
 
+void Lowering::hideOuterConstants(const Decl& decl, std::set<std::string>& declared) {
+    // A subprogram of a nested part reads names at its call, where a hidden outer
+    // constant would give the wrong value, so there the name stays a duplicate
+    bool localSubprogram = false;
+    m_subprograms.forEach([&](const auto& entry) {
+        for (const SubprogramRef& ref : entry.second) localSubprogram |= ref.processLocal;
+    });
+    for (const auto& name : decl.names) {
+        // A second declaration in one part stays a duplicate. A string's text is not
+        // saved with the scope, so a string constant is not hidden
+        if (!declared.insert(name.first).second || localSubprogram
+            || m_stringConsts.count(name.first)) {
+            continue;
+        }
+        if (m_consts.count(name.first) || m_realConsts.count(name.first)
+            || m_constValues.count(name.first)) {
+            hideOuterName(name.first);
+        }
+    }
+}
+
+//! Types are registered ahead of the part's constants, so a constant one of them names
+//! hides its outer homographs ahead too
+void Lowering::hideTypedConstants(const std::vector<Decl>& decls,
+                                  const std::vector<TypeDecl>& types,
+                                  std::set<std::string>& declared) {
+    for (const Decl& decl : decls) {
+        if (decl.kind != Decl::CONSTANT) continue;
+        std::set<std::string> names;
+        for (const auto& name : decl.names) names.insert(name.first);
+        const bool typed = std::any_of(types.begin(), types.end(), [&](const TypeDecl& type) {
+            return decl.flp->lineno() <= type.flp->lineno() && typeDeclNamesAny(type, names);
+        });
+        if (!typed) continue;
+        const bool readEarlier = std::any_of(decls.begin(), decls.end(), [&](const Decl& other) {
+            return &other < &decl && other.init && exprNamesAny(*other.init, names);
+        });
+        if (readEarlier) {
+            unsupportedError(decl.flp, "constant that an earlier declaration reads and a type "
+                                       "names, with an outer constant of its name");
+        }
+        hideOuterConstants(decl, declared);
+    }
+}
+
 //! Declare the own signals, variables, constants and types of a block or generate
 void Lowering::emitLocalDecls(const std::vector<Decl>& decls, const std::vector<TypeDecl>& types,
-                              const char* prefix) {
+                              const char* prefix, std::set<std::string> declared) {
+    hideTypedConstants(decls, types, declared);
     // A type or subtype in the same declarative part may name a constant declared there
     preScanIntConstants(decls);
     registerTypes(types, decls);
     for (const Decl& decl : decls) {
         if (decl.kind == Decl::CONSTANT) {
+            hideOuterConstants(decl, declared);
             emitModuleConstant(decl, prefix);
             continue;
         }
@@ -3113,7 +3163,11 @@ void Lowering::emitConcurrent(const Concurrent& conc) {
         for (const AliasDecl& alias : stmt.aliases) {
             if (!alias.hasSignature) registerAlias(alias);
         }
-        emitLocalDecls(stmt.decls, stmt.types, "__Vblk_");
+        std::set<std::string> generics;
+        for (const GenericDecl& gen : stmt.generics) {
+            for (const auto& name : gen.names) generics.insert(name.first);
+        }
+        emitLocalDecls(stmt.decls, stmt.types, "__Vblk_", generics);
         registerComponents(stmt.components);
         ++m_blockDepth;
         for (const auto& bodyConcp : stmt.body) {
@@ -3186,7 +3240,7 @@ void Lowering::emitGenerateFor(const Concurrent& stmt) {
         m_actualTypes.clear();
         m_consts[stmt.loopVar] = value;
         registerSubprograms(stmt.subprograms, -1, true);
-        emitLocalDecls(stmt.decls, stmt.types, "__Vgen_");
+        emitLocalDecls(stmt.decls, stmt.types, "__Vgen_", {stmt.loopVar});
         registerComponents(stmt.components);
         for (const auto& bodyConcp : stmt.body) {
             if (bodyConcp) emitConcurrent(*bodyConcp);

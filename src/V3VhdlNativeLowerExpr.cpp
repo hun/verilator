@@ -488,8 +488,10 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
         }
         std::string text;
         if (type.isInt()) {
-            text = std::to_string(type.intLow < 0 ? static_cast<int64_t>(constp->num().toSQuad())
-                                                  : static_cast<int64_t>(constp->num().toUQuad()));
+            // A narrow unsigned value has no sign bit; every other integer is signed
+            const bool sign = constp->width() >= 32 || type.intLow < 0;
+            text = std::to_string(sign ? static_cast<int64_t>(constp->num().toSQuad())
+                                       : static_cast<int64_t>(constp->num().toUQuad()));
         } else if (boolean) {
             text = constp->num().isNeqZero() ? "true" : "false";
         } else {
@@ -1232,8 +1234,10 @@ void Lowering::reconcileRelationOperands(FileLine* flp, const Expr& expr, Binary
             AstNodeExpr*& vectorp = lhsInt ? rp : lp;
             int64_t value = 0;
             const bool isStatic = evalInt(lhsInt ? *expr.a : *expr.b, value);
-            // std_logic_arith and std_logic_signed truncate the integer to the vector
-            const bool truncates = !vectorT.isVector() || isSignedLogicVector(vectorT)
+            // std_logic_arith, std_logic_signed and the matching operators truncate the
+            // integer to the vector
+            const bool truncates = !vectorT.isVector() || expr.text[0] == '?'
+                                   || isSignedLogicVector(vectorT)
                                    || (m_stdLogicArith && vectorT.signing != VSigning::NOSIGN);
             if (!truncates && !(isStatic && fitsVector(value, vectorT))) {
                 // numeric_std compares by value, so both sides must hold either operand
@@ -2709,14 +2713,22 @@ AstNodeExpr* Lowering::lowerIntrinsicMinMax(FileLine* flp, const std::string& fn
         unsupportedError(flp, "function '" + fn + "' without two arguments");
         return nullptr;
     }
-    AstNodeExpr* const lhsp = lowerExpr(*argsp[0], nullptr);
+    // With one vector and one integer, the integer takes the vector's type. Both
+    // functions are symmetric, so the vector is lowered first
+    VType type0;
+    VType type1;
+    const bool int0 = actualType(*argsp[0], type0) && type0.isInt();
+    const bool int1 = actualType(*argsp[1], type1) && type1.isInt();
+    const bool swap = int0 && !int1;
+    AstNodeExpr* const lhsp = lowerExpr(*argsp[swap], nullptr);
     if (!lhsp) return nullptr;
     const VType lhsType = typeOfDType(lhsp->dtypep());
-    AstNodeExpr* const rhsp = lowerExpr(*argsp[1], &lhsType);
+    AstNodeExpr* rhsp = lowerExpr(*argsp[!swap], &lhsType);
     if (!rhsp) {
         lhsp->deleteTree();
         return nullptr;
     }
+    if (lhsType.isVector() && (int0 || int1)) rhsp = resizeExpr(rhsp, lhsType, flp);
     AstNodeDType* const dtp = lhsp->dtypep();
     const bool sign = dtp->isSigned();
     AstNodeExpr* cmpp = nullptr;

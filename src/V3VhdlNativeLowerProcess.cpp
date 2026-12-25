@@ -349,6 +349,7 @@ Lowering::ScopeSave Lowering::saveScope() {
     saved.scope = m_scope.snapshot();
     saved.consts = m_consts.snapshot();
     saved.preConsts = m_preConsts.snapshot();
+    saved.realConsts = m_realConsts.snapshot();
     saved.types = m_types.snapshot();
     saved.ambiguousTypes = m_ambiguousTypes.snapshot();
     saved.ambiguousObjects = m_ambiguousObjects.snapshot();
@@ -369,6 +370,7 @@ void Lowering::restoreScope(const ScopeSave& saved) {
     m_scope = saved.scope;
     m_consts = saved.consts;
     m_preConsts = saved.preConsts;
+    m_realConsts = saved.realConsts;
     m_types = saved.types;
     m_ambiguousTypes = saved.ambiguousTypes;
     m_ambiguousObjects = saved.ambiguousObjects;
@@ -385,6 +387,8 @@ void Lowering::restoreScope(const ScopeSave& saved) {
 
 //! Declare the types, constants and variables of a process declarative part
 void Lowering::emitProcessDecls(const Process& process) {
+    std::set<std::string> declared;
+    hideTypedConstants(process.decls, process.types, declared);
     // A type or subtype in the same declarative part may name a constant declared there
     preScanIntConstants(process.decls);
     registerTypes(process.types, process.decls);
@@ -393,6 +397,7 @@ void Lowering::emitProcessDecls(const Process& process) {
     for (const AliasDecl& alias : process.aliases) registerAlias(alias);
     for (const Decl& decl : process.decls) {
         if (decl.kind == Decl::CONSTANT) {
+            hideOuterConstants(decl, declared);
             emitModuleConstant(decl, "__Vprc_");
             continue;
         }
