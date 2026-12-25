@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a conditional concurrent assignment with two different delays is unsupported
+# DESCRIPTION: Verilator: VHDL aggregate slice element of the wrong length
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3
@@ -10,7 +10,8 @@
 import vltest_bootstrap
 
 test.scenarios('vlt')
-test.top_filename = 't/t_vhdl_parse_conc_cond_delays_unsup.vhdl'
+test.top_filename = 't/t_vhdl_aggr_slice_len_bad.vhdl'
+
 
 test.lint(verilator_flags2=['--language', 'vhdl', '--top-module', 't'],
           fails=True,

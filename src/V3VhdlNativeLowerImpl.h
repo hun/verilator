@@ -1601,6 +1601,7 @@ class Lowering final {
 
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerCharLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
+    AstNodeExpr* makeNow(FileLine* flp);
     AstNodeExpr* lowerBitStringLiteral(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerName(FileLine* flp, const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerQualification(FileLine* flp, const Expr& expr, const VType* contextp);
@@ -1741,6 +1742,7 @@ class Lowering final {
     static bool isTextioProcedure(const std::string& name);
     AstVar* textioVar(FileLine* flp, const char* role, AstNodeDType* dtp);
     AstVar* textioObject(const Expr& expr, VType::Kind kind, FileLine* flp);
+    bool isBooleanValue(const Expr& expr);
     bool appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                           bool left);
     AstNodeStmt* lowerTextioCall(const Stmt& stmt, const std::string& name);
@@ -1952,6 +1954,7 @@ class Lowering final {
     void emitConcurrentAssign(const Concurrent& stmt);
     void emitClockedConcurrentAssign(const Concurrent& stmt, const VType& ltype,
                                      AstNodeExpr* lhsp);
+    void emitDelayedConditional(const Concurrent& stmt, const VType& ltype, AstNodeExpr* lhsp);
     bool concurrentRunsOnce(const Concurrent& stmt);
     void emitDelayedOnce(const Concurrent& stmt, const VType& ltype, AstNodeExpr* lhsp,
                          AstNodeExpr* rhsp);
@@ -2184,6 +2187,8 @@ public:
         const EntityUnit* entityp;  // Entity being instantiated, null when unknown
         const PortBoundsMap& portBounds;  // Bounds of the unconstrained ports, from the instance
         bool defaultError;  // The port default was rejected, with its error reported
+        // Assignments converting outputs onto their actuals, each with the temporary it reads
+        std::vector<std::pair<std::unique_ptr<Concurrent>, VarInfo>> conversions;
     };
 
     bool emitPrelude(const EntityUnit& entity, const Architecture& arch,
@@ -2199,6 +2204,8 @@ public:
     bool findViewByName(const EntityUnit* entityp, const std::string& name, const std::string& pkg,
                         bool converse, VType& out, int depth = 0);
     //! Replace the associations of view ports by one association per element
+    bool bindConvertedPort(InstancePortBind& ctx, AstVar* portp, const PortAssoc& assoc,
+                           const VType& portType, AstNodeExpr*& actualp);
     bool expandViewAssocs(const Concurrent& conc, const EntityUnit* entityp);
     const std::vector<PortAssoc>& instanceAssocs(const Concurrent& conc) const;
     void emitArchitectureDecls(const Architecture& arch);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# DESCRIPTION: Verilator: a delay in a conditional signal assignment has no model
+# DESCRIPTION: Verilator: a delayed conditional assignment that is clocked or run-time indexed
 #
 # This program is free software; you can redistribute it and/or modify it
 # under the terms of either the GNU Lesser General Public License Version 3

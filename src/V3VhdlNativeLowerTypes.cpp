@@ -914,7 +914,8 @@ bool Lowering::mentionsReal(const Expr& expr) const {
 }
 
 bool Lowering::readsObject(const Expr& expr) const {
-    if (expr.kind == Expr::NAME && m_scope.count(expr.text)) return true;
+    // `now` changes like an object
+    if (expr.kind == Expr::NAME && (m_scope.count(expr.text) || expr.text == "now")) return true;
     const auto readsPtr = [&](const ExprP& exprp) { return exprp && readsObject(*exprp); };
     return readsPtr(expr.a) || readsPtr(expr.b) || readsPtr(expr.c)
            || std::any_of(expr.args.begin(), expr.args.end(), readsPtr);

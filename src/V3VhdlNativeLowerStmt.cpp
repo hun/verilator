@@ -2405,10 +2405,12 @@ bool Lowering::appendReportText(const Expr& expr, std::string& fmt, AstNodeExpr*
         // The value as written: the decimal of an integer, the literal of a Boolean,
         // enumeration, logic or character value, IEEE 1076-2008 16.2.2
         if (type.kind == VType::INT) {
-            VType intT = intType(expr.flp);
+            // A time images in the resolution unit, which it names (IEEE 1076-2008 5.7)
+            const bool isTime = spec.mark == "time";
+            VType intT = isTime ? timeType(expr.flp) : intType(expr.flp);
             AstNodeExpr* const valuep = lowerExpr(*expr.args[0], &intT);
             if (!valuep) break;
-            fmt += "%0d";
+            fmt += isTime ? "%0d fs" : "%0d";
             argsp = AstNode::addNext<AstNodeExpr, AstNodeExpr>(argsp, valuep);
             return true;
         }

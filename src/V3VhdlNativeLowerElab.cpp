@@ -1126,6 +1126,9 @@ static PortAssoc copyPortAssoc(const PortAssoc& in) {
     out.formalSpelling = in.formalSpelling;
     out.formalMember = in.formalMember;
     out.formalMemberSpelling = in.formalMemberSpelling;
+    out.formalConversion = in.formalConversion;
+    out.formalConversionSpelling = in.formalConversionSpelling;
+    out.conversionKeepsBits = in.conversionKeepsBits;
     out.hasFormalRange = in.hasFormalRange;
     out.formalAscending = in.formalAscending;
     if (in.formalLeft) out.formalLeft = cloneExpr(*in.formalLeft);
@@ -1157,14 +1160,11 @@ static ExprP selectLeaf(const Expr& actual, const ViewInfo::Leaf& leaf, size_t s
 }
 
 //! The leaf ports of a view port are named `port__step__step`; an association of the whole
-//! port, or of one of its elements, becomes one association per leaf port
+//! port, or of one of its elements, becomes one association per leaf port. `f(port) => x`
+//! parses as part of a port `f`, and becomes a conversion on `port`
 bool Lowering::expandViewAssocs(const Concurrent& conc, const EntityUnit* entityp) {
     m_viewAssocs.erase(&conc);
-    if (!entityp
-        || std::none_of(entityp->ports.begin(), entityp->ports.end(),
-                        [](const PortDecl& port) { return port.isView; })) {
-        return true;
-    }
+    if (!entityp) return true;
     std::vector<std::pair<std::string, const PortDecl*>> flat;
     std::map<std::string, std::string> spellings;
     for (const PortDecl& port : entityp->ports) {
@@ -1173,10 +1173,31 @@ bool Lowering::expandViewAssocs(const Concurrent& conc, const EntityUnit* entity
             spellings[name.first] = name.second;
         }
     }
+    const auto isConversion = [&](const PortAssoc& assoc) {
+        return assoc.hasFormalRange && !assoc.formalRight && assoc.formalMember.empty()
+               && assoc.formalLeft->kind == Expr::NAME && !spellings.count(assoc.formal)
+               && spellings.count(assoc.formalLeft->text);
+    };
+    if (std::none_of(entityp->ports.begin(), entityp->ports.end(),
+                     [](const PortDecl& port) { return port.isView; })
+        && std::none_of(conc.associations.begin(), conc.associations.end(), isConversion)) {
+        return true;
+    }
     std::vector<PortAssoc> out;
     for (size_t i = 0; i < conc.associations.size(); ++i) {
         const PortAssoc& assoc = conc.associations[i];
         const bool positional = assoc.formal.empty();
+        if (isConversion(assoc)) {
+            PortAssoc conv = copyPortAssoc(assoc);
+            conv.formalConversion = assoc.formal;
+            conv.formalConversionSpelling = assoc.formalSpelling;
+            conv.formal = assoc.formalLeft->text;
+            conv.formalSpelling = assoc.formalLeft->spelling;
+            conv.hasFormalRange = false;
+            conv.formalLeft.reset();
+            out.push_back(std::move(conv));
+            continue;
+        }
         if (positional && i >= flat.size()) {
             out.push_back(copyPortAssoc(assoc));  // Reported as excess when the ports are bound
             continue;
@@ -2164,7 +2185,7 @@ bool Lowering::checkComponentConformance(const Concurrent& conc, const EntityUni
             ok = false;
         }
     }
-    for (const PortAssoc& assoc : conc.associations) {
+    for (const PortAssoc& assoc : instanceAssocs(conc)) {
         if (assoc.formal.empty() || componentPorts.count(assoc.formal)) continue;
         assoc.flp->v3error("VHDL: component '" + component.spelling + "' has no port '"
                            + assoc.formalSpelling + "'.");
@@ -2448,6 +2469,44 @@ bool Lowering::bindWholePort(InstancePortBind& ctx, AstVar* portp, const PortAss
     return true;
 }
 
+//! An output converted on the formal side drives a temporary of the port's type, and a
+//! concurrent assignment converts it onto the actual (IEEE 1076-2008 6.5.7.1)
+bool Lowering::bindConvertedPort(InstancePortBind& ctx, AstVar* portp, const PortAssoc& assoc,
+                                 const VType& portType, AstNodeExpr*& actualp) {
+    if (portp->direction().isInput()) {
+        assoc.flp->v3error("VHDL: conversion on the formal side of input port "
+                           + portp->prettyNameQ() + " (IEEE 1076-2008 6.5.7.1).");
+        return false;
+    }
+    if (portp->direction().isInout()) {
+        unsupportedError(assoc.flp, "conversion on the formal side of an inout port");
+        return false;
+    }
+    if (!assoc.actual) return true;
+    const auto declaredIt = m_designp->portTypes.find(portp);
+    const std::string name = "__Vconv_" + std::to_string(++m_loopSeq);
+    AstVar* const tempp = new AstVar{assoc.flp, VVarType::VAR, name, portp->dtypep()};
+    m_modp->addStmtsp(tempp);
+    auto assignp = std::make_unique<Concurrent>(Concurrent::ASSIGN);
+    assignp->flp = assoc.flp;
+    assignp->target = cloneExpr(*assoc.actual);
+    assignp->value = std::make_unique<Expr>(Expr::INDEX);
+    assignp->value->flp = assoc.flp;
+    assignp->value->a = std::make_unique<Expr>(Expr::NAME);
+    assignp->value->a->flp = assoc.flp;
+    assignp->value->a->text = assoc.formalConversion;
+    assignp->value->a->spelling = assoc.formalConversionSpelling;
+    ExprP argp = std::make_unique<Expr>(Expr::NAME);
+    argp->flp = assoc.flp;
+    argp->text = name;
+    argp->spelling = name;
+    assignp->value->args.push_back(std::move(argp));
+    const VType& type = declaredIt != m_designp->portTypes.end() ? *declaredIt->second : portType;
+    ctx.conversions.emplace_back(std::move(assignp), VarInfo{tempp, type});
+    actualp = new AstVarRef{assoc.flp, tempp, VAccess::WRITE};
+    return true;
+}
+
 //! Bind the individual bit ranges of a vector port
 bool Lowering::bindPartialPort(InstancePortBind& ctx, AstVar* portp,
                                const std::vector<const PortAssoc*>& assocs, const VType& portType,
@@ -2652,6 +2711,10 @@ bool Lowering::bindInstancePort(InstancePortBind& ctx, AstVar* portp, size_t por
                           [](const PortAssoc* assocp) { return !assocp->formalMember.empty(); });
         if (recordMember) {
             if (!bindRecordMemberPort(ctx, portp, assocs, recPortType, actualp)) return false;
+        } else if (!assocs.front()->formalConversion.empty()
+                   && (!assocs.front()->conversionKeepsBits
+                       || portp->direction() == VDirection::OUTPUT)) {
+            if (!bindConvertedPort(ctx, portp, *assocs.front(), portType, actualp)) return false;
         } else if (!partial) {
             if (!bindWholePort(ctx, portp, *assocs.front(), aggType, portType, actualp)) {
                 return false;
@@ -2688,17 +2751,17 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
     AstModule* modp = nullptr;
     const EntityUnit* entityp = nullptr;
     if (!lookupInstanceModule(conc, modp, entityp)) return nullptr;
+    if (!expandViewAssocs(conc, entityp)) return nullptr;
     // A component declaration's interface must conform to the entity the instance binds
     if (!conc.entityInstantiation && entityp && !checkComponentConformance(conc, *entityp)) {
         return nullptr;
     }
-    if (!expandViewAssocs(conc, entityp)) return nullptr;
     if (!selectInstanceArchitecture(conc, entityp, modp)) return nullptr;
     PortBoundsMap portBounds;
     if (!specializeInstancePorts(conc, entityp, modp, portBounds)) return nullptr;
     std::vector<AstVar*> ports;
     if (!collectInstancePorts(conc, modp, ports)) return nullptr;
-    InstancePortBind ctx{conc, entityp, portBounds, false};
+    InstancePortBind ctx{conc, entityp, portBounds, false, {}};
     AstPin* pinsp = nullptr;
     for (size_t portIndex = 0; portIndex < ports.size(); ++portIndex) {
         if (!bindInstancePort(ctx, ports[portIndex], portIndex, pinsp)) return nullptr;
@@ -2714,6 +2777,11 @@ AstNode* Lowering::lowerInstance(const Concurrent& conc) {
                              + assoc.formalSpelling + "'.");
             }
         }
+    }
+    for (const auto& conversion : ctx.conversions) {
+        const ScopeGuard guard{*this};
+        m_scope[conversion.first->value->args.front()->text] = conversion.second;
+        emitConcurrentAssign(*conversion.first);
     }
     AstCell* const cellp = new AstCell{
         flp, flp, conc.instanceLabel + m_genSuffix, modp->name(), pinsp, nullptr, nullptr};
@@ -3164,9 +3232,9 @@ void Lowering::emitConcurrentAssign(const Concurrent& stmt) {
         lhsp->deleteTree();
         return;
     }
-    if (stmt.kind == Concurrent::COND_ASSIGN && stmt.delay && !staticZeroDelay(stmt.delay)) {
-        unsupportedError(stmt.flp, "delay in a conditional signal assignment");
-        lhsp->deleteTree();
+    if (std::any_of(stmt.alternativeDelays.begin(), stmt.alternativeDelays.end(),
+                    [&](const ExprP& delayp) { return delayp && !staticZeroDelay(delayp); })) {
+        emitDelayedConditional(stmt, ltype, lhsp);
         return;
     }
     if (stmt.kind == Concurrent::COND_ASSIGN && concHasEdge(stmt)) {
@@ -3270,6 +3338,164 @@ void Lowering::emitClockedConcurrentAssign(const Concurrent& stmt, const VType& 
     m_modp->addStmtsp(new AstAlways{stmt.flp, VAlwaysKwd::ALWAYS, new AstSenTree{stmt.flp, itemsp},
                                     takePendingFor(bodyp)});
     lhsp->deleteTree();
+}
+
+//! A conditional assignment with `after` delays: a process keeps the pending transaction
+//! of the inertial delay model (IEEE 1076-2008 10.5.2.2)
+void Lowering::emitDelayedConditional(const Concurrent& stmt, const VType& ltype,
+                                      AstNodeExpr* lhsp) {
+    FileLine* const flp = stmt.flp;
+    const std::string prefix = "__Vafter_" + std::to_string(++m_loopSeq) + "__";
+    const VType time = timeType(flp);
+    AstNodeDType* const bitp = findBasic(flp, VBasicDTypeKwd::LOGIC);
+    AstNodeDType* const countp = findBasic(flp, VBasicDTypeKwd::UINT32);
+    AstNodeDType* const valueDtp
+        = ltype.dtp ? ltype.dtp : findVectorWidth(flp, ltype.kwd, ltype.signing, ltype.width);
+    const auto newVar = [&](const char* name, AstNodeDType* dtp) {
+        AstVar* const varp = new AstVar{flp, VVarType::VAR, prefix + name, dtp};
+        m_modp->addStmtsp(varp);
+        return varp;
+    };
+    AstVar* const nextp = newVar("next", valueDtp);
+    AstVar* const valuep = newVar("value", valueDtp);
+    AstVar* const duep = newVar("due", time.dtp);
+    AstVar* const pendingp = newVar("pending", bitp);
+    AstVar* const seqp = newVar("seq", countp);
+    AstVar* const wakep = newVar("wake", countp);
+    const auto read = [&](AstVar* varp) { return new AstVarRef{flp, varp, VAccess::READ}; };
+    const auto write = [&](AstVar* varp) { return new AstVarRef{flp, varp, VAccess::WRITE}; };
+    const auto bit = [&](AstNodeExpr* exprp) {
+        exprp->dtypep(bitp);
+        return exprp;
+    };
+    const auto add = [](AstNodeStmt*& listp, AstNodeStmt* nodep) {
+        listp = listp ? AstNode::addNext<AstNodeStmt, AstNodeStmt>(listp, nodep) : nodep;
+    };
+
+    m_edges.clear();
+    AstNodeStmt* armsp = nullptr;
+    bool ok = true;
+    for (size_t i = stmt.alternatives.size(); ok && i-- > 0;) {
+        const auto& alt = stmt.alternatives[i];
+        const ExprP& delayp = stmt.alternativeDelays[i];
+        AstNodeStmt* thenp = nullptr;
+        if (alt.first->kind == Expr::UNAFFECTED) {
+            thenp = new AstComment{flp, "unaffected"};
+        } else {
+            AstNodeExpr* exprp = lowerExpr(*alt.first, &ltype);
+            if (exprp && !valueConforms(ltype, *alt.first, "assignment value")) {
+                exprp->deleteTree();
+                exprp = nullptr;
+            }
+            if (!exprp) {
+                ok = false;
+                break;
+            }
+            add(thenp, new AstAssign{flp, write(nextp), resizeExpr(exprp, ltype, flp)});
+            AstNodeStmt* waitp = nullptr;  // Null for no delay
+            AstNodeExpr* atp = makeNow(flp);
+            if (delayp && !staticZeroDelay(delayp)) {
+                waitp = lowerDelay(*delayp, flp);
+                AstNodeExpr* const delayFsp = lowerExpr(*delayp, &time);
+                if (!waitp || !delayFsp) {
+                    if (waitp) waitp->deleteTree();
+                    if (delayFsp) delayFsp->deleteTree();
+                    atp->deleteTree();
+                    thenp->deleteTree();
+                    ok = false;
+                    break;
+                }
+                atp = new AstAdd{flp, atp, resizeExpr(delayFsp, time, flp)};
+                atp->dtypep(time.dtp);
+            }
+            // A pending transaction with the same value, due no later, stays
+            AstNodeExpr* const samep
+                = ltype.kind == VType::REAL
+                      ? static_cast<AstNodeExpr*>(new AstEqD{flp, read(valuep), read(nextp)})
+                      : new AstEq{flp, read(valuep), read(nextp)};
+            AstNodeExpr* const soonerp = bit(new AstLte{flp, read(duep), atp->cloneTree(false)});
+            AstNodeExpr* const keepp
+                = bit(new AstAnd{flp, read(pendingp), bit(new AstAnd{flp, bit(samep), soonerp})});
+            AstNodeStmt* schedulep = new AstAssign{flp, write(valuep), read(nextp)};
+            add(schedulep, new AstAssign{flp, write(duep), atp});
+            add(schedulep, new AstAssign{flp, write(pendingp), bitConst(flp, '1')});
+            AstNodeExpr* const incp = new AstAdd{flp, read(seqp), makeIntConst(flp, 1)};
+            incp->dtypep(countp);
+            add(schedulep, new AstAssign{flp, write(seqp), incp});
+            if (waitp) {
+                // The same fork a delayed continuous assignment becomes: it drives when
+                // the delay expires, unless a newer transaction replaced this one
+                AstNodeStmt* drivep = new AstAssign{flp, write(wakep), read(seqp), waitp};
+                AstNodeStmt* maturep = new AstAssign{flp, lhsp->cloneTree(false), read(valuep)};
+                add(maturep, new AstAssign{flp, write(pendingp), bitConst(flp, '0')});
+                AstNodeExpr* const latestp = bit(new AstEq{flp, read(wakep), read(seqp)});
+                add(drivep,
+                    new AstIf{flp, bit(new AstAnd{flp, read(pendingp), latestp}), maturep});
+                AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
+                forkp->addForksp(new AstForkItem{flp, drivep});
+                add(schedulep, forkp);
+            } else {
+                // Without a delay it is a plain nonblocking assignment, one delta later
+                add(schedulep, new AstAssignDly{flp, lhsp->cloneTree(false), read(valuep)});
+                add(schedulep, new AstAssign{flp, write(pendingp), bitConst(flp, '0')});
+            }
+            add(thenp, new AstIf{flp, bit(new AstNot{flp, keepp}), schedulep});
+        }
+        if (!alt.second) {
+            if (armsp) armsp->deleteTree();
+            armsp = thenp;
+            continue;
+        }
+        AstNodeExpr* const condp = lowerCond(*alt.second);
+        if (!condp) {
+            thenp->deleteTree();
+            ok = false;
+            break;
+        }
+        armsp = new AstIf{flp, condp, thenp, armsp};
+    }
+    // The drive below reads a run-time index too late, and a clock edge is not a level
+    const bool refused = !m_edges.empty() || lhsp->exists([](const AstVarRef* refp) {
+        return refp->access().isReadOnly();
+    });
+    m_edges.clear();
+    if (ok && refused) {
+        unsupportedError(flp,
+                         "delay in a clocked or run-time indexed conditional signal assignment");
+    }
+    if (!ok || refused) {
+        if (armsp) armsp->deleteTree();
+        lhsp->deleteTree();
+        return;
+    }
+    armsp = takePendingFor(armsp);
+
+    // Evaluate at the start and on each event of what the statement reads, not of the
+    // temporaries it writes itself
+    std::set<const AstVar*> seen;
+    armsp->foreachAndNext([&](const AstAssign* assignp) {
+        assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) seen.insert(refp->varp());
+        });
+    });
+    // The fork writes the target, which the statement may also read
+    lhsp->foreach([&](const AstVarRef* refp) { seen.erase(refp->varp()); });
+    AstSenItem* itemsp = nullptr;
+    armsp->foreachAndNext([&](const AstVarRef* refp) {
+        if (!refp->access().isReadOnly() || !seen.insert(refp->varp()).second) return;
+        AstSenItem* const itemp = new AstSenItem{flp, VEdgeType::ET_CHANGED, read(refp->varp())};
+        itemsp = itemsp ? AstNode::addNext<AstSenItem, AstSenItem>(itemsp, itemp) : itemp;
+    });
+    AstNodeStmt* initp = new AstAssign{flp, write(pendingp), bitConst(flp, '0')};
+    add(initp, new AstAssign{flp, write(seqp), makeIntConst(flp, 0)});
+    m_modp->addStmtsp(new AstInitialStatic{flp, initp});
+    lhsp->deleteTree();
+    if (itemsp) {
+        add(armsp, new AstEventControl{flp, new AstSenTree{flp, itemsp}, nullptr});
+        m_modp->addStmtsp(new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, armsp});
+    } else {
+        m_modp->addStmtsp(new AstInitial{flp, armsp});
+    }
 }
 
 //! Whether a delayed concurrent assignment runs once: it reads no signal that could start it

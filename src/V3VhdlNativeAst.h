@@ -52,9 +52,9 @@ void unsupportedError(FileLine* flp, const std::string& what);
 
 struct Token final {
     enum Kind : uint8_t { ID, INT, REAL, CHAR, BITS, STRING, SYM, END } kind = END;
-    std::string text;  // ID: folded identifier. SYM: operator. INT/REAL: spelling
+    // ID: folded identifier. SYM: operator. INT/REAL: spelling. STRING/BITS: the characters
+    std::string text;
     std::string spelling;  // ID: identifier as written
-    std::string bits;  // BITS: one character ('0'/'1'/'x'/'z') per bit, msb first
     char sym = 0;  // SYM: first character
     int64_t intValue = 0;  // INT
     double realValue = 0;  // REAL
@@ -90,13 +90,11 @@ class Lexer final {
     static bool isIdChar(char c) {
         return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
     }
-    static int bitsPerDigit(int base) { return base == 2 ? 1 : base == 8 ? 3 : 4; }
-    static bool bitsFromDigits(const std::string& digits, int base, std::string& out);
     static bool decimalValue(const std::string& digits, int64_t& out);
 
     void skipSpace();
     Token lexSymbol(FileLine* flp);
-    Token lexBits(FileLine* flp, const std::string& baseText, int length = -1);
+    Token lexBits(FileLine* flp, const std::string& base, int length = -1);
     int pragmaDirection(size_t start, size_t end) const;  // Comment pragma in a source span
     void notePragma(int direction);
     Token scanToken();  // One token, translate_off regions included
@@ -470,6 +468,10 @@ struct PortAssoc final {
     bool formalAscending = true;  // "to", else "downto"
     ExprP formalLeft, formalRight;  // Range bounds of a partial formal; see hasFormalRange
     ExprP actual;  // Null for `open`
+    // `f(port) => actual`: the conversion from the formal to the actual, empty when none
+    std::string formalConversion;
+    std::string formalConversionSpelling;
+    bool conversionKeepsBits = false;  // A conversion between vector types of one element
 };
 
 struct Concurrent;
@@ -532,8 +534,9 @@ struct Concurrent final {
     // True for `label : configuration work.X`: instanceName holds X until the configuration
     // names the entity and its architecture
     bool configurationInstantiation = false;
-    // ASSIGN/COND_ASSIGN: `after <delay>`
-    ExprP delay;
+    ExprP delay;  // ASSIGN: `after <delay>`
+    // COND_ASSIGN: the `after` delay of each alternative, null when it has none
+    std::vector<ExprP> alternativeDelays;
     // ASSIGN: further waveform elements of a list, each with its own `after` delay
     std::vector<std::pair<ExprP, ExprP>> waveform;
     std::vector<PortAssoc> associations;  // INSTANCE and BLOCK: port map associations

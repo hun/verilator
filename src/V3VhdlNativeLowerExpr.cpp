@@ -141,6 +141,7 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
             constp->dtypep(findBasic(flp, VBasicDTypeKwd::DOUBLE));
             return constp;
         }
+        if (expr.text == "now" && !m_subprograms.count(expr.text)) return makeNow(flp);
         if (m_subprograms.count(expr.text)) {
             // A function whose formals all have defaults may be called without
             // parentheses; a procedure name alone is not a value
@@ -181,6 +182,21 @@ AstNodeExpr* Lowering::lowerName(FileLine* flp, const Expr& expr, const VType* c
         return nullptr;
     }
     return new AstVarRef{flp, it->second.varp, VAccess::READ};
+}
+
+//! `std.standard.now`, the current time as a count of femtoseconds
+AstNodeExpr* Lowering::makeNow(FileLine* flp) {
+    // The time is only known in the module's timeunit, and one second imported into that unit
+    // says how long it is, both filled in after this frontend
+    AstTimeImport* const secondp
+        = new AstTimeImport{flp, new AstConst{flp, AstConst::RealDouble{}, 1.0}};
+    secondp->dtypeSetDouble();
+    AstNodeExpr* const secondsp = new AstDivD{flp, new AstTimeD{flp, VTimescale{}}, secondp};
+    AstNodeExpr* const fsp
+        = new AstMulD{flp, secondsp, new AstConst{flp, AstConst::RealDouble{}, 1e15}};
+    AstNodeExpr* const countp = new AstRToIRoundS{flp, fsp};
+    countp->dtypep(timeType(flp).dtp);
+    return countp;
 }
 
 AstNodeExpr* Lowering::lowerQualification(FileLine* flp, const Expr& expr, const VType* contextp) {
@@ -451,7 +467,7 @@ AstNodeExpr* Lowering::lowerToString(FileLine* flp, const Expr& expr, const std:
     const VType type = typeOfLowered(*expr.args[0], argp);
     const bool bitwise = type.kind == VType::LOGIC || type.kind == VType::BIT
                          || (type.isVector() && type.elemWidth == 1);
-    const bool boolean = type.kind == VType::LOGIC && type.typeName == "boolean";
+    const bool boolean = bitwise && isBooleanValue(*expr.args[0]);
     if (!bitwise || boolean) {
         // The text of a scalar value is its literal or its decimal digits
         AstConst* constp = name == "to_string" ? foldStatic(argp) : nullptr;
@@ -1790,9 +1806,11 @@ AstNodeExpr* Lowering::lowerIntArithmetic(FileLine* flp, const Expr& expr, const
     }
     resultp->dtypep(lt.dtp);
     // A division's width follows its widest operand in the width pass, while VHDL's
-    // result is the dividend's type (dividing two physical values, or a physical value
-    // by an integer, gives integer), so narrow to it explicitly
-    if ((op == "/" || op == "mod" || op == "rem") && std::max(lt.width, rt.width) > lt.width) {
+    // result is the dividend's type, or integer for a time divided by a time, so narrow
+    // to it explicitly
+    const int operandWidth = std::max(lt.width, rt.width);
+    if (op == "/" && lt.width == 64 && rt.width == 64) lt = intType(flp);  // Both physical
+    if ((op == "/" || op == "mod" || op == "rem") && operandWidth > lt.width) {
         AstNodeExpr* const narrowp = new AstSel{flp, resultp, 0, lt.width};
         narrowp->dtypep(lt.dtp);
         resultp = narrowp;
@@ -3982,6 +4000,7 @@ AstNodeExpr* Lowering::lowerAttrWithArgs(FileLine* flp, const Expr& expr,
                 text = type.literals[static_cast<size_t>(folded)];
             } else {
                 text = std::to_string(folded);
+                if (expr.a->text == "time") text += " fs";
             }
         }
         if (foldedAll) return makeStringConst(flp, text);
@@ -4644,11 +4663,15 @@ bool Lowering::collectArrayAggregateSegments(FileLine* flp, const Expr& expr, co
             int64_t count = 1;
             VType valueType;
             if (!(type.elemp && type.elemp->isVector())) {
-                if (typeOfDesignator(*expr.args[i], valueType)) {
+                const Expr::Kind kind = expr.args[i]->kind;
+                if (kind == Expr::BITS_LIT) {
+                    count = expr.args[i]->bits.size();
+                } else if (typeOfDesignator(*expr.args[i], valueType)) {
                     if (valueType.isVector() && valueType.elemWidth == elemWidth) {
                         count = valueType.length();
                     }
-                } else if (expr.args[i]->kind == Expr::INDEX || expr.args[i]->kind == Expr::CALL) {
+                } else if (kind == Expr::INDEX || kind == Expr::CALL
+                           || (elemWidth == 1 && (kind == Expr::BINARY || kind == Expr::UNARY))) {
                     // Only the lowered value knows the width of a conversion of a slice with a
                     // run-time position; an aggregate element has no type to lower with yet
                     AstNodeExpr* const valuep = lowerExpr(*expr.args[i], nullptr);
@@ -4799,6 +4822,13 @@ AstNodeExpr* Lowering::lowerAggregateSegment(FileLine* flp, const VType& type,
         if (elemType.width <= 0) return nullptr;
         valuep = lowerExpr(*segment.exprp, &elemType);
         if (!valuep) return nullptr;
+        if (type.elemWidth == 1 && !(type.elemp && type.elemp->isVector()) && valuep->width() != 1
+            && valuep->width() != segment.width) {
+            flp->v3error("VHDL: aggregate element does not have the length of its choice range"
+                         " (IEEE 1076-2008 9.3.3.3).");
+            valuep->deleteTree();
+            return nullptr;
+        }
         if (valuep->width() == elemType.width) {
             AstNodeExpr* const elemp = valuep;
             valuep = elemp->cloneTree(false);

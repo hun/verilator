@@ -1,3 +1,4 @@
-%Error-UNSUPPORTED: t/t_vhdl_cond_delay_unsup.vhdl:14:3: Unsupported: VHDL delay in a conditional signal assignment.
+%Error-UNSUPPORTED: t/t_vhdl_cond_delay_unsup.vhdl:15:3: Unsupported: VHDL delay in a clocked or run-time indexed conditional signal assignment.
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_cond_delay_unsup.vhdl:16:3: Unsupported: VHDL delay in a clocked or run-time indexed conditional signal assignment.
 %Error: Exiting due to

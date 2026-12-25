@@ -211,7 +211,9 @@ module. An instantiation either drives the entity's base module or, when it
 binds generics or fixes unconstrained ports, a specialization cloned per
 binding. A concurrent assignment is a continuous assignment, unless it carries
 an ``after`` clause, in which case it is a timed always that waits and then
-drives. A whole-port association compares the actual's type with the formal's
+drives. A conditional assignment with delays is a process that keeps the pending
+transaction of the inertial model and forks its drive. A conversion on the formal side of a port map drives a temporary
+that a concurrent assignment converts onto the actual. A whole-port association compares the actual's type with the formal's
 before connecting it, and an unassociated or ``open`` input takes the port's
 declared default.
 

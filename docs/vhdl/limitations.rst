@@ -216,7 +216,7 @@ constant, a slice of a string constant and a call of a function of constants
 returning a string. A part whose text is only known at run time, such as a
 string variable or signal, a character or a call of a function returning a
 string, prints its text too, and the decimal digits of an integer's
-``to_string`` do as well. An enumeration's ``to_string`` of a run-time value
+``to_string`` do as well, and ``true`` or ``false`` for a Boolean's. An enumeration's ``to_string`` of a run-time value
 is refused with an ``Unsupported`` diagnostic, and the message then falls back
 to the text ``report`` (an assertion to ``Assertion violation.``) without
 dropping the statement. The severity picks the printed prefix: a note is
@@ -259,7 +259,10 @@ repeats after the wait. A nonzero ``after`` on a concurrent signal
 assignment is also supported: it lowers to a delayed continuous assignment, so
 the target takes each change of the value one delay later, and a pulse shorter
 than the delay never reaches it (the inertial delay of IEEE 1076-2008 10.5.2.1).
-Both delays keep their absolute VHDL time whatever :vlopt:`--timescale` says. A delay may be
+A conditional
+assignment may give each alternative its own delay; a clocked condition or a
+run-time indexed target is refused. ``now`` reads the current time.
+All delays keep their absolute VHDL time whatever :vlopt:`--timescale` says. A delay may be
 computed at run time, such as ``wait for n * 10 ns`` with ``n`` a signal. A zero
 ``after`` in a process body is a delta; a nonzero one there is refused, as are
 ``transport``, ``inertial`` and ``reject``. A process with more than one ``wait``,
@@ -289,7 +292,7 @@ Not supported
 
 These constructs are refused with a diagnostic: access and protected
 types, the ``textio`` forms listed above as refused; runtime ``'value`` and string parsing;
-physical objects and ``now``; arrays and records with real elements that
+physical objects; arrays and records with real elements that
 are variables or signals; and the floating-point
 package ``float_pkg``;
 user-defined resolution functions; allocators; multi-dimensional

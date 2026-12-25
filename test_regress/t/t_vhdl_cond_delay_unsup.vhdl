@@ -1,4 +1,4 @@
--- DESCRIPTION: Verilator: a delay in a conditional signal assignment has no model
+-- DESCRIPTION: Verilator: a delayed conditional assignment that is clocked or run-time indexed
 --
 -- This program is free software; you can redistribute it and/or modify it
 -- under the terms of either the GNU Lesser General Public License Version 3,
@@ -8,8 +8,10 @@
 
 entity t is end entity;
 architecture a of t is
-  signal clk : bit;
-  signal running : boolean := true;
+  signal clk, d, q : bit;
+  signal v : bit_vector(3 downto 0);
+  signal i : integer range 0 to 3;
 begin
-  clk <= not clk after 5 ns when running else '0';
+  q <= d after 1 ns when clk'event and clk = '1';
+  v(i) <= d after 1 ns when d = '1' else '0';
 end architecture;

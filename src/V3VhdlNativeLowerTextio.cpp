@@ -30,11 +30,36 @@
 
 namespace vhdlnative {
 
+//! Whether a value is a BOOLEAN, which a one-bit lowered value does not show
+bool Lowering::isBooleanValue(const Expr& expr) {
+    if (expr.kind == Expr::TRUE_LIT || expr.kind == Expr::FALSE_LIT) return true;
+    if (expr.kind == Expr::PAREN) return expr.a && isBooleanValue(*expr.a);
+    if (expr.kind == Expr::UNARY && expr.text == "not") return expr.a && isBooleanValue(*expr.a);
+    if (expr.kind == Expr::BINARY && expr.a) {
+        const std::string& op = expr.text;
+        if (op == "=" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
+            return true;
+        }
+        if (op == "and" || op == "or" || op == "xor" || op == "nand" || op == "nor"
+            || op == "xnor") {
+            return isBooleanValue(*expr.a);
+        }
+    }
+    VType type;
+    return actualType(expr, type) && type.typeName == "boolean";
+}
+
 bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*& argsp, int field,
                                 bool left) {
     FileLine* const flp = expr.flp;
     if ((expr.kind == Expr::PAREN || expr.kind == Expr::QUAL) && expr.a) {
         return appendWriteValue(*expr.a, fmt, argsp, field, left);
+    }
+    // to_string of a boolean is its image, whose length only the value gives
+    if (expr.kind == Expr::INDEX && expr.a && expr.a->kind == Expr::NAME
+        && expr.a->text == "to_string" && expr.args.size() == 1 && expr.args[0]
+        && !userDeclarationShadows(expr) && isBooleanValue(*expr.args[0])) {
+        return appendWriteValue(*expr.args[0], fmt, argsp, field, left);
     }
     std::string staticFmt;
     if (appendStaticReportText(expr, staticFmt)) {
@@ -83,7 +108,7 @@ bool Lowering::appendWriteValue(const Expr& expr, std::string& fmt, AstNodeExpr*
     }
     if ((type.kind == VType::LOGIC || type.kind == VType::BIT || type.kind == VType::BOOLEAN)
         && type.width == 1) {
-        if (type.typeName != "boolean" && type.kind != VType::BOOLEAN) return take('b', valuep);
+        if (type.kind != VType::BOOLEAN && !isBooleanValue(expr)) return take('b', valuep);
         const auto textOf = [&](const char* text) -> AstNodeExpr* {
             AstNodeExpr* const stringp = new AstCvtPackString{flp, makeStringConst(flp, text)};
             stringp->dtypep(findBasic(flp, VBasicDTypeKwd::STRING));

@@ -1,0 +1,16 @@
+[1000] -Info: t_vhdl_to_string_bool.vhdl:32: t: true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:33: t: false
+[1000] -Info: t_vhdl_to_string_bool.vhdl:34: t: false
+[1000] -Info: t_vhdl_to_string_bool.vhdl:35: t: false
+[1000] -Info: t_vhdl_to_string_bool.vhdl:36: t: true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:37: t: true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:38: t: false
+[1000] -Info: t_vhdl_to_string_bool.vhdl:39: t: true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:40: t: true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:41: t: true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:42: t: true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:43: t: 0
+[1000] -Info: t_vhdl_to_string_bool.vhdl:44: t: 0101
+[1000] -Info: t_vhdl_to_string_bool.vhdl:45: t: 0
+[1000] -Info: t_vhdl_to_string_bool.vhdl:46: t: a=true x=1010 r=true
+[1000] -Info: t_vhdl_to_string_bool.vhdl:47: t: *-* All Finished *-*

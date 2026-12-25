@@ -826,8 +826,7 @@ ExprP Parser::parsePrimary() {
         unsupported("allocator");
         return nullptr;
     }
-    if (m_cur.kind == Token::INT || m_cur.kind == Token::REAL || m_cur.kind == Token::BITS
-        || m_cur.kind == Token::CHAR) {
+    if (m_cur.kind == Token::INT || m_cur.kind == Token::REAL || m_cur.kind == Token::CHAR) {
         ExprP node;
         if (m_cur.kind == Token::INT) {
             node = std::make_unique<Expr>(Expr::INT_LIT);
@@ -835,9 +834,6 @@ ExprP Parser::parsePrimary() {
         } else if (m_cur.kind == Token::REAL) {
             node = std::make_unique<Expr>(Expr::REAL_LIT);
             node->realValue = m_cur.realValue;
-        } else if (m_cur.kind == Token::BITS) {
-            node = std::make_unique<Expr>(Expr::BITS_LIT);
-            node->bits = m_cur.bits;
         } else {
             node = std::make_unique<Expr>(Expr::CHAR_LIT);
             node->charValue = m_cur.charValue;
@@ -866,9 +862,9 @@ ExprP Parser::parsePrimary() {
         }
         return node;
     }
-    if (m_cur.kind == Token::STRING) {
-        // A string of logic characters is a bit-vector value, e.g. "1001" or
-        // "10--", but a report message is a string whatever its characters are
+    if (m_cur.kind == Token::STRING || m_cur.kind == Token::BITS) {
+        // A string of logic characters is a bit-vector value, e.g. "1001" or x"9", but a
+        // report message is a string whatever its characters are (IEEE 1076-2008 15.8)
         std::string bits;
         bool allBits = m_stringContext == 0;
         for (const char c : m_cur.text) {
@@ -1031,6 +1027,9 @@ ExprP Parser::parseDesignator() {
         }
         if (!isSym("(")) break;
         advance();
+        // An actual is not the report message around it, e.g. `to_string(x = "10")`
+        VL_RESTORER(m_stringContext);
+        m_stringContext = 0;
         if (acceptSym(")")) {  // An empty actual list is always a subprogram call
             ExprP call = std::make_unique<Expr>(Expr::CALL);
             call->flp = node->flp;
@@ -2361,13 +2360,16 @@ void Parser::parseAssocList(std::vector<PortAssoc>& out, const char* what) {
                 expectSym(")");
                 assoc.hasFormalRange = true;
                 // `signed(port) => actual` converts the port between array types of one
-                // element type, which keeps its bits, so it associates the port itself
+                // element type, which keeps its bits, so it can associate the port itself
                 const std::string& mark = assoc.formal;
                 const bool vectorMark = mark == "std_logic_vector" || mark == "std_ulogic_vector"
                                         || mark == "bit_vector" || mark == "unsigned"
                                         || mark == "signed" || mark == "u_unsigned"
                                         || mark == "u_signed";
                 if (vectorMark && !assoc.formalRight && assoc.formalLeft->kind == Expr::NAME) {
+                    assoc.formalConversion = mark;
+                    assoc.formalConversionSpelling = assoc.formalSpelling;
+                    assoc.conversionKeepsBits = true;
                     assoc.formal = assoc.formalLeft->text;
                     assoc.formalSpelling = assoc.formalLeft->spelling;
                     assoc.formalLeft.reset();
@@ -3123,6 +3125,7 @@ void Parser::parseConcurrentAssignOrCall(FileLine* flp, Architecture& arch) {
         if (isId("when")) {
             conc->kind = Concurrent::COND_ASSIGN;
             conc->alternatives.emplace_back(std::move(conc->value), nullptr);
+            conc->alternativeDelays.push_back(std::move(conc->delay));
             while (acceptId("when")) {
                 ExprP cond = parseExpr();
                 if (!cond) return;
@@ -3131,16 +3134,13 @@ void Parser::parseConcurrentAssignOrCall(FileLine* flp, Architecture& arch) {
                 ExprP value = isId("unaffected") ? parseWaveformValue() : parseExpr();
                 if (!value) return;
                 conc->alternatives.emplace_back(std::move(value), nullptr);
+                ExprP delay;
+                if (acceptId("after")) {
+                    delay = parseExpr();
+                    if (!delay) return;
+                }
+                conc->alternativeDelays.push_back(std::move(delay));
             }
-        }
-        if (isId("after")) {  // A delayed concurrent assignment drives the target in time
-            if (conc->delay) {
-                unsupported("different delays in one conditional assignment");
-                return;
-            }
-            advance();
-            conc->delay = parseExpr();
-            if (!conc->delay) return;
         }
         expectSym(";");
         arch.stmts.push_back(std::move(conc));

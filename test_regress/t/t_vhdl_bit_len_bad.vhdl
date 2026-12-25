@@ -18,6 +18,9 @@ end entity t;
 architecture rtl of t is
   -- 2 bits cannot hold the value 7 of the octal digit, so the length would drop set bits
   signal narrow : std_logic_vector(1 downto 0) := 2o"7";
+  -- A signed base may drop only copies of the sign that remains
+  signal signs : std_logic_vector(7 downto 0) := 8sx"0FF";
+  signal none : std_logic_vector(3 downto 0) := 4sx"";
 begin
   o <= narrow;
 end architecture rtl;

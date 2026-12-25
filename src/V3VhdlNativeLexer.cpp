@@ -24,7 +24,9 @@
 
 #include "V3VhdlNativeAst.h"
 
+#include <algorithm>
 #include <limits>
+#include <set>
 #include <string>
 
 namespace vhdlnative {
@@ -51,32 +53,48 @@ char vhdlLogicBit(char c) {
     }
 }
 
-bool Lexer::bitsFromDigits(const std::string& digits, int base, std::string& out) {
-    out.clear();
+// IEEE 1076-2008 15.8 base specifiers
+static bool isBaseSpecifier(const std::string& text) {
+    static const std::set<std::string> specifiers{"b",  "o",  "x",  "d",  "ub",
+                                                  "uo", "ux", "sb", "so", "sx"};
+    return specifiers.count(text);
+}
+
+// The expanded bit value: each extended digit becomes its bits, and any other graphic
+// character is repeated once per bit
+static std::string expandBitValue(const std::string& digits, int bitsPerDigit) {
+    std::string out;
     for (const char c : digits) {
-        if (c == '_') continue;
-        // '-' is a don't-care position: keep it so matching operators can mask it
-        const char bit = c == '-' ? '-' : vhdlLogicBit(c);
-        int value = -1;
-        if (c >= '0' && c <= '9') {
-            value = c - '0';
-        } else if (c >= 'a' && c <= 'f') {
-            value = c - 'a' + 10;
-        } else if (c >= 'A' && c <= 'F') {
-            value = c - 'A' + 10;
-        }
-        if (bit && (value < 0 || value >= base)) {
-            // 'X'/'Z'/'-' digits replicate the unknown/high-Z value
-            for (int i = 0; i < bitsPerDigit(base); ++i) out.push_back(bit);
+        const int lower = std::tolower(static_cast<unsigned char>(c));
+        const int value = std::isdigit(lower)              ? lower - '0'
+                          : (lower >= 'a' && lower <= 'f') ? lower - 'a' + 10
+                                                           : -1;
+        if (value < 0 || value >= (1 << bitsPerDigit)) {
+            out.append(bitsPerDigit, c);
             continue;
         }
-        if (value < 0 || value >= base) return false;
-        for (int bitn = bitsPerDigit(base) - 1; bitn >= 0; --bitn) {
-            out.push_back(((value >> bitn) & 1) ? '1' : '0');
-        }
+        for (int bit = bitsPerDigit - 1; bit >= 0; --bit)
+            out.push_back('0' + ((value >> bit) & 1));
     }
-    return true;
+    return out;
 }
+
+// The binary form of a decimal integer of any size; zero has no digits, as GHDL and NVC read it
+static std::string expandDecimal(const std::string& digits) {
+    std::string out;  // lsb first
+    for (const char c : digits) {
+        int carry = c - '0';
+        for (char& bit : out) {
+            const int sum = (bit - '0') * 10 + carry;
+            bit = '0' + (sum & 1);
+            carry = sum >> 1;
+        }
+        for (; carry; carry >>= 1) out.push_back('0' + (carry & 1));
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
 //! Convert a decimal digit string to an integer, skipping underscores; false if it is
 //! not a decimal number or does not fit
 bool Lexer::decimalValue(const std::string& digits, int64_t& out) {
@@ -188,13 +206,12 @@ Token Lexer::lexSymbol(FileLine* flp) {
     ++m_pos;
     return tok;
 }
-Token Lexer::lexBits(FileLine* flp, const std::string& baseText, int length) {
+Token Lexer::lexBits(FileLine* flp, const std::string& base, int length) {
     // Caller has verified the next character is '"'
-    const int base = baseText == "b" ? 2 : baseText == "o" ? 8 : baseText == "d" ? 10 : 16;
     ++m_pos;  // Opening quote
     std::string digits;
     while (m_pos < m_text.size() && m_text[m_pos] != '"' && m_text[m_pos] != '\n') {
-        digits.push_back(m_text[m_pos]);
+        if (m_text[m_pos] != '_') digits.push_back(m_text[m_pos]);
         ++m_pos;
     }
     Token tok;
@@ -207,31 +224,37 @@ Token Lexer::lexBits(FileLine* flp, const std::string& baseText, int length) {
         tok.kind = Token::END;
         return tok;
     }
-    if (base == 10) {
-        unsupportedError(flp, "decimal bit-string literal");
-        tok.kind = Token::END;
-        return tok;
-    }
-    if (!bitsFromDigits(digits, base, tok.bits)) {
+    const bool isSigned = base.front() == 's';
+    const int radix = base.back() == 'b' ? 2 : base.back() == 'o' ? 8 : base == "d" ? 10 : 16;
+    // A decimal literal holds digits only; elsewhere a digit past the base is no value of
+    // any logic type
+    if (!std::all_of(digits.begin(), digits.end(), [radix](char c) {
+            if (!std::isdigit(static_cast<unsigned char>(c))) return radix != 10;
+            return c - '0' < radix;
+        })) {
         flp->v3error("Malformed VHDL bit-string literal.");
         tok.kind = Token::END;
         return tok;
     }
-    // The length is part of the literal's value: zero padding is free, dropping a set bit
-    // would change it, which is the truncation the standard forbids
-    if (length >= 0) {
-        const int excess = static_cast<int>(tok.bits.size()) - length;
-        if (excess > 0) {
-            for (int i = 0; i < excess; ++i) {
-                if (tok.bits[i] != '0') {
-                    flp->v3error("VHDL bit-string literal does not fit its length.");
-                    break;
-                }
-            }
-            tok.bits.erase(0, excess);
-        } else if (excess < 0) {
-            tok.bits.insert(0, -excess, '0');
+    if (base == "d") {
+        tok.text = expandDecimal(digits);
+    } else {
+        tok.text = expandBitValue(digits, radix == 2 ? 1 : radix == 8 ? 3 : 4);
+    }
+    if (length < 0) return tok;
+    // Only zeros, or for a signed base copies of the sign, may be truncated away
+    const int excess = static_cast<int>(tok.text.size()) - length;
+    if (excess > 0) {
+        const char sign = isSigned && length ? tok.text[excess] : '0';
+        if (tok.text.find_first_not_of(sign) < static_cast<size_t>(excess)) {
+            flp->v3error("VHDL bit-string literal does not fit its length.");
         }
+        tok.text.erase(0, excess);
+    } else if (excess < 0) {
+        if (isSigned && tok.text.empty()) {
+            flp->v3error("VHDL signed bit-string literal with a length cannot be empty.");
+        }
+        tok.text.insert(0, -excess, isSigned && !tok.text.empty() ? tok.text[0] : '0');
     }
     return tok;
 }
@@ -297,12 +320,8 @@ Token Lexer::lexIdentifier(FileLine* flp) {
     std::transform(tok.text.begin(), tok.text.end(), tok.text.begin(), [](char ch) {
         return static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     });
-    // A one-letter base prefix directly followed by '"' is a bit-string literal
-    if (tok.text.size() == 1
-        && (tok.text == "b" || tok.text == "o" || tok.text == "x" || tok.text == "d")
-        && peek(0) == '"') {
-        return lexBits(tok.flp, tok.text);
-    }
+    // A base specifier directly followed by '"' is a bit-string literal
+    if (peek(0) == '"' && isBaseSpecifier(tok.text)) return lexBits(tok.flp, tok.text);
     return tok;
 }
 
@@ -457,17 +476,19 @@ Token Lexer::lexNumber(FileLine* flp) {
         }
     }
     // A bit-string literal may state its length before the base, e.g. 6x"3f"
-    const char baseChar = static_cast<char>(std::tolower(static_cast<unsigned char>(peek(0))));
-    if ((baseChar == 'b' || baseChar == 'o' || baseChar == 'x' || baseChar == 'd')
-        && peek(1) == '"') {
-        ++m_pos;  // The base letter
+    std::string base;
+    for (size_t i = 0; i < 2 && std::isalpha(static_cast<unsigned char>(peek(i))); ++i) {
+        base.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(peek(i)))));
+    }
+    if (peek(base.size()) == '"' && isBaseSpecifier(base)) {
+        m_pos += base.size();
         int64_t bitLength = 0;
         if (!decimalValue(first, bitLength) || bitLength > std::numeric_limits<int>::max()) {
             tok.flp->v3error("VHDL bit-string length that overflows.");
             tok.kind = Token::END;
             return tok;
         }
-        return lexBits(tok.flp, std::string(1, baseChar), static_cast<int>(bitLength));
+        return lexBits(tok.flp, base, static_cast<int>(bitLength));
     }
     if (peek(0) == '.' && std::isdigit(static_cast<unsigned char>(peek(1)))) {
         ++m_pos;  // The '.'
