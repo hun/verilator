@@ -1,0 +1,10 @@
+%Error: t/t_vhdl_case_string_bad.vhdl:37:37: VHDL: a choice does not have the length of its selector (IEEE 1076-2008 10.9).
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_vhdl_case_string_bad.vhdl:42:12: VHDL: a choice does not have the length of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_string_bad.vhdl:46:12: VHDL: a choice does not have the length of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_string_bad.vhdl:50:12: VHDL: a choice does not have the length of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_string_bad.vhdl:55:19: VHDL: duplicate choice in a case statement (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_string_bad.vhdl:58:5: VHDL: case statement does not cover every value of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_string_bad.vhdl:23:12: VHDL: a choice does not have the length of its selector (IEEE 1076-2008 10.9).
+%Error: t/t_vhdl_case_string_bad.vhdl:31:12: VHDL: a choice does not have the length of its selector (IEEE 1076-2008 10.9).
+%Error: Exiting due to

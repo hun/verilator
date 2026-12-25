@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:53:37: Unsupported: VHDL choice for a string whose length is only known at run time.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:59:12: Unsupported: VHDL choice for a string whose length is only known at run time.
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:63:12: Unsupported: VHDL choice for a string whose length is only known at run time.
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:67:12: Unsupported: VHDL choice for a string whose length is only known at run time.
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:30:12: Unsupported: VHDL choice for a string whose length is only known at run time.
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:39:12: Unsupported: VHDL choice for a string whose length is only known at run time.
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:48:12: Unsupported: VHDL choice for a string whose length is only known at run time.
+%Error-UNSUPPORTED: t/t_vhdl_case_string_len_unsup.vhdl:80:12: Unsupported: VHDL choice for a string whose length is only known at run time.
+%Error: Exiting due to

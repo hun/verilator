@@ -267,14 +267,22 @@ void Lowering::constrainAggregateType(const Expr& agg, VType& type) const {
     type.dtp = findVectorWidth(agg.flp, type.kwd, type.signing, type.width);
 }
 
-bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const Expr& selector,
-                                 AstNodeDType* dtp, std::vector<AstConst*>& cops,
+bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
+                                 const VType& selType, std::vector<AstConst*>& cops,
                                  WideRanges* wideOut) {
+    AstNodeDType* const dtp = selectorp->dtypep();
+    const bool stringSelector = isCharacterArray(selType);
+    if (stringSelector && !choices.empty() && isPaddedString(selectorp)) {
+        unsupportedError(choices.front()->flp,
+                         "choice for a string whose length is only known at run time");
+        return false;
+    }
     VType choiceType;
     const bool choiceEnum = enumTypeOfDType(dtp, choiceType);
     if (!choiceEnum) {
-        choiceType = selectorType(selector, dtp);
-        if (!isEnumArray(&choiceType)) choiceType = typeOfDType(dtp);
+        choiceType = stringSelector          ? stringType(selectorp->fileline(), dtp->width() / 8)
+                     : isEnumArray(&selType) ? selType
+                                             : typeOfDType(dtp);
     }
     // A source spelling for the choices of one item, so a value shared by two different
     // literals can be told apart from a choice written twice
@@ -286,18 +294,6 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const Expr& 
     };
     std::map<int64_t, std::string> seenValues;  // Value -> the text that named it
     for (const ExprP& choicep : choices) {
-        // A string literal whose characters are all logic characters is a bit vector in a
-        // logic context and one character per element of a string selector, as `"ZU"` is
-        // for a `string(3 to 4)` selector (IEEE 1076-2008 9.3.2, 15.7)
-        if (choicep->kind == Expr::BITS_LIT && !choicep->spelling.empty() && dtp
-            && dtp->width() == 8 * static_cast<int>(choicep->spelling.size())
-            && dtp->width() != static_cast<int>(choicep->bits.size())) {
-            AstNodeExpr* const stringp = makeStringConst(choicep->flp, choicep->spelling);
-            AstConst* const constp = VN_CAST(stringp, Const);
-            constp->dtypep(dtp);
-            cops.push_back(constp);
-            continue;
-        }
         // A subtype name stands for all the values of the subtype
         const auto subtypeIt
             = choicep->kind == Expr::NAME ? m_types.find(choicep->text) : m_types.end();
@@ -371,7 +367,16 @@ bool Lowering::lowerChoiceConsts(const std::vector<ExprP>& choices, const Expr& 
             }
             constp = foldedp;
         }
-        if (constp->dtypep()->width() != dtp->width()) constp->dtypep(dtp);
+        if (constp->width() != dtp->width()) {
+            // For a vector the width pass warns, as the case may be in an arm that never runs
+            if (stringSelector) {
+                choicep->flp->v3error("VHDL: a choice does not have the length of its selector "
+                                      "(IEEE 1076-2008 10.9).");
+                constp->deleteTree();
+                return false;
+            }
+            constp->dtypep(dtp);
+        }
         // A metavalue choice has no two-state ordinal and cannot be matched by a signal
         // in the cycle model; report it instead of asserting in toUInt()
         if (constp->num().isFourState()) {
@@ -409,10 +414,30 @@ bool astHasZ(AstNode* nodep) {
     return found;
 }
 
+//! Whether a string may be shorter than its packed value: joining strings of different
+//! lengths, as a function returns them, pads the shorter ones on the left
+bool Lowering::isPaddedString(const AstNodeExpr* valuep) const {
+    if (const AstVarRef* const refp = VN_CAST(valuep, VarRef)) {
+        return m_paddedVarps.count(refp->varp());
+    }
+    if (const AstCond* const condp = VN_CAST(valuep, Cond)) {
+        return VN_IS(condp->thenp(), Extend) || VN_IS(condp->elsep(), Extend)
+               || isPaddedString(condp->thenp()) || isPaddedString(condp->elsep());
+    }
+    if (const AstSel* const selp = VN_CAST(valuep, Sel)) return isPaddedString(selp->fromp());
+    if (const AstConcat* const concatp = VN_CAST(valuep, Concat)) {
+        return isPaddedString(concatp->lhsp()) || isPaddedString(concatp->rhsp());
+    }
+    return false;
+}
+
 //! Assign a variable, which unlike a signal is no tristate driver (see HighZVariables)
 AstAssign* Lowering::newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
-    lhsp->foreach([this](const AstVarRef* refp) {
-        if (refp->access().isWriteOrRW()) m_designp->variableps.insert(refp->varp());
+    const bool padded = isPaddedString(rhsp);
+    lhsp->foreach([&](const AstVarRef* refp) {
+        if (!refp->access().isWriteOrRW()) return;
+        m_designp->variableps.insert(refp->varp());
+        if (padded) m_paddedVarps.insert(refp->varp());
     });
     return new AstAssign{flp, lhsp, rhsp};
 }
@@ -496,15 +521,18 @@ bool Lowering::addChoiceValues(const std::vector<AstConst*>& cops, ChoiceCover& 
                                const char* what) {
     bool ok = true;
     for (AstConst* const cop : cops) {
-        // A value too wide to enumerate is not tracked; such a selector needs `others`
-        if (cop->width() > 32) continue;
-        const int64_t value = cop->num().isSigned() ? static_cast<int64_t>(cop->num().toSInt())
-                                                    : static_cast<int64_t>(cop->num().toUInt());
-        bool inWide = false;
-        for (const auto& range : covered.wide) {
-            if (value >= range.first && value <= range.second) inWide = true;
+        if (cop->width() > 32) {
+            if (covered.longValues.insert(cop->num().ascii()).second) continue;
+        } else {
+            const int64_t value = cop->num().isSigned()
+                                      ? static_cast<int64_t>(cop->num().toSInt())
+                                      : static_cast<int64_t>(cop->num().toUInt());
+            bool inWide = false;
+            for (const auto& range : covered.wide) {
+                if (value >= range.first && value <= range.second) inWide = true;
+            }
+            if (!inWide && covered.insert(value).second) continue;
         }
-        if (!inWide && covered.insert(value).second) continue;
         cop->v3error(std::string{"VHDL: duplicate choice in a "} + what
                      + " (IEEE 1076-2008 10.9).");
         ok = false;
@@ -1109,7 +1137,8 @@ AstNodeStmt* Lowering::lowerSelectedTristate(SelectedLowering& ctx) {
         values[i] = nullptr;
         std::vector<AstConst*> cops;
         WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, *conc.selector, ctx.selDtp, cops, &wide)) {
+        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops,
+                               &wide)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             valuep->deleteTree();
             ctx.deleteValues(0);
@@ -1179,7 +1208,8 @@ AstNodeStmt* Lowering::lowerSelectedLatch(SelectedLowering& ctx) {
         }
         std::vector<AstConst*> cops;
         WideRanges wide;
-        if (!lowerChoiceConsts(conc.choices[i].first, *conc.selector, ctx.selDtp, cops, &wide)) {
+        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops,
+                               &wide)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             branchp->deleteTree();
             if (restp) restp->deleteTree();
@@ -1236,7 +1266,7 @@ AstNodeStmt* Lowering::lowerSelectedCase(SelectedLowering& ctx) {
         values[i] = nullptr;
         AstNodeStmt* const assignp = new AstAssignW{flp, ctx.lhsp->cloneTree(false), valuep};
         std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(conc.choices[i].first, *conc.selector, ctx.selDtp, cops)) {
+        if (!lowerChoiceConsts(conc.choices[i].first, ctx.selectorp, ctx.selectorType, cops)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             assignp->deleteTree();
             ctx.deleteValues(i + 1);
@@ -1768,7 +1798,7 @@ AstNodeStmt* Lowering::lowerCase(const Stmt& stmt) {
             }
         }
         std::vector<AstConst*> cops;
-        if (!lowerChoiceConsts(item.first, *stmt.selector, selDtp, cops)) {
+        if (!lowerChoiceConsts(item.first, selectorp, selType, cops)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             if (bodyp) bodyp->deleteTree();
             if (itemsp) itemsp->deleteTree();

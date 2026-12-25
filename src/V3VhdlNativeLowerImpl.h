@@ -708,6 +708,7 @@ class Lowering final {
     //! Latest lowering of each aggregate or concatenation; an earlier one does not match
     std::map<const Expr*, LoweredType> m_exprTypes;
     std::set<const AstVar*> m_variables;  // Declared variables, which are not signals
+    std::set<const AstVar*> m_paddedVarps;  // Variables assigned a padded string
     std::vector<AstNode*> m_firstRuns;  // What each process does at time zero
     LayeredMap<std::map<std::string, AliasInfo>> m_aliases;  // Aliases visible in the unit
     // Port associations of an instance whose entity has view ports, one per element
@@ -1711,6 +1712,7 @@ class Lowering final {
                || name == "positive" || name == "time";
     }
 
+    bool isPaddedString(const AstNodeExpr* valuep) const;
     AstAssign* newVariableAssign(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp);
     AstNodeExpr* lowerExpr(const Expr& expr, const VType* contextp);
     AstNodeExpr* lowerExprKind(const Expr& expr, const VType* contextp);
@@ -2049,6 +2051,7 @@ class Lowering final {
     //! The values the choices so far cover: expanded values and the wide ranges
     struct ChoiceCover final {
         std::set<int64_t> values;
+        std::set<std::string> longValues;  // Values of more than 32 bits
         WideRanges wide;
         std::pair<std::set<int64_t>::iterator, bool> insert(int64_t value) {
             return values.insert(value);
@@ -2058,8 +2061,8 @@ class Lowering final {
     };
     //! The constants of a choice list. Ranges wider than can be expanded go to `wideOut`
     //! when it is given, and are refused otherwise.
-    bool lowerChoiceConsts(const std::vector<ExprP>& choices, const Expr& selector,
-                           AstNodeDType* dtp, std::vector<AstConst*>& cops,
+    bool lowerChoiceConsts(const std::vector<ExprP>& choices, const AstNodeExpr* selectorp,
+                           const VType& selType, std::vector<AstConst*>& cops,
                            WideRanges* wideOut = nullptr);
     VType selectorType(const Expr& selector, AstNodeDType* dtp);
     //! Whether a choice list holds a range wider than can be expanded

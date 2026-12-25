@@ -2437,13 +2437,7 @@ AstNodeExpr* Lowering::lowerBinary(const Expr& expr, const VType* contextp) {
         VType declared;
         if ((actualType(*expr.a, declared) && isCharacterArray(declared))
             || (actualType(*expr.b, declared) && isCharacterArray(declared))) {
-            // A function that returns strings of different lengths pads the shorter ones on
-            // the left, so its result has no length of its own
-            const auto padded = [](AstNodeExpr* valuep) {
-                return VN_IS(valuep, Cond)
-                       && valuep->exists([](const AstExtend*) { return true; });
-            };
-            if (lt.width && rt.width && (padded(lp) || padded(rp))) {
+            if (lt.width && rt.width && (isPaddedString(lp) || isPaddedString(rp))) {
                 const VType common = stringType(flp, std::max(lt.width, rt.width) / 8);
                 lp = resizeExpr(lp, common, flp);
                 rp = resizeExpr(rp, common, flp);

@@ -121,7 +121,8 @@ bool discreteSelectorType(const VType& type) {
     if (type.kind == VType::VECTOR) return true;
     if (type.kind == VType::ARRAY && type.elemp) {
         return type.elemp->kind == VType::LOGIC || type.elemp->kind == VType::BIT
-               || type.elemp->kind == VType::BOOLEAN || type.elemp->kind == VType::ENUM;
+               || type.elemp->kind == VType::BOOLEAN || type.elemp->kind == VType::ENUM
+               || type.elemp->typeName == "character";
     }
     return false;
 }

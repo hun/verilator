@@ -98,6 +98,15 @@ to one case item per value, and a wider one lowers the statement to comparisons.
 sequential selected assignment, ``with sel select x <= ...`` or ``x := ...``, is a case
 statement with one assignment per arm (IEEE 1076-2008 10.5.4, 10.6.4).
 
+The selector may be a string. A choice that is not as long as a string selector is an error, also
+in a statement or a call that never runs; for an unconstrained formal, each call is checked with
+the length of its actual. A string whose length is only known at run time, such as the result of
+a function that returns strings of different lengths, is refused as a selector with choices other
+than ``others``, and so is a variable assigned one earlier in the source. The length is not checked
+where such a string is assigned, so a signal assigned a shorter one matches no choice. Such a
+``std_logic_vector`` is not refused: it has the longest length, with ``0`` elements added on the
+left, so a wrong length is not detected.
+
 An ``unaffected`` waveform holds its target. A bare ``x <= unaffected;`` never assigns ``x``. An
 ``unaffected`` alternative of a concurrent selected assignment holds the target while that
 alternative is selected, as a latch; a selected assignment that also has a high-impedance value
@@ -424,9 +433,10 @@ Known limitations
   ``std_logic_vector`` or a natural.
 - PSL directives are skipped rather than checked.
 - Not every rule of the language is checked, so some illegal VHDL is accepted: a ``case?``
-  statement on ``std_logic`` that leaves out metavalues, a choice that is not locally static
-  or not as long as the selector,
-  an attribute of a scalar object such as ``count'high`` (legal only since VHDL-2019), a
+  statement on ``std_logic`` that leaves out metavalues, a ``case?`` statement
+  on a string, a choice that is not locally static or, unless the selector of a ``case`` is a
+  string, not as long as the selector, an attribute of a scalar object such as ``count'high``
+  (legal only since VHDL-2019), a
   component or subprogram with the name of a signal of the same region, and an attribute
   specification of a name that does not exist. A slice against the direction of its array
   is reported for a signal or variable, but not in a subprogram, for a constant, or in an

@@ -629,6 +629,15 @@ bool Lowering::actualTypeBinary(const Expr& expr, VType& out) const {
     VType bType;
     const bool knownA = actualType(*expr.a, aType);
     const bool knownB = actualType(*expr.b, bType);
+    // Two characters join to a string, not to a wider character
+    const auto isCharacter = [](const Expr& operand, bool known, const VType& type) {
+        return known ? type.typeName == "character" : operand.kind == Expr::CHAR_LIT;
+    };
+    if (op == "&" && (knownA || knownB) && isCharacter(*expr.a, knownA, aType)
+        && isCharacter(*expr.b, knownB, bType)) {
+        out = stringType(expr.flp, 2);
+        return true;
+    }
     if (op == "&" && knownA != knownB) {
         // A literal beside an array is of that array's type
         const Expr& other = knownA ? *expr.b : *expr.a;
@@ -3347,8 +3356,7 @@ bool Lowering::evalMergedCase(const Stmt& stmt, InlineEnv& env, int depth) {
     for (const auto& item : stmt.caseItems) {
         std::vector<AstConst*> cops;
         WideRanges wide;
-        const bool lowered
-            = lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), cops, &wide);
+        const bool lowered = lowerChoiceConsts(item.first, selectorp, selType, cops, &wide);
         const bool othersArm = cops.empty() && wide.empty();
         if (!lowered) {
             ok = false;
@@ -3557,7 +3565,7 @@ AstNodeExpr* Lowering::evalFuncCase(const Stmt& stmt, const InlineCont& cont,
     for (const auto& item : stmt.caseItems) {
         std::vector<AstConst*> cops;
         WideRanges wide;
-        if (!lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), cops, &wide)) {
+        if (!lowerChoiceConsts(item.first, selectorp, selType, cops, &wide)) {
             for (AstConst* const cop : cops) cop->deleteTree();
             if (selConstp) selConstp->deleteTree();
             cleanup();
@@ -3831,12 +3839,13 @@ bool Lowering::execFuncCaseArm(const Stmt& stmt, const std::vector<StmtP>*& armp
     AstNodeExpr* const selectorp = lowerExpr(*stmt.selector, nullptr);
     AstConst* const selConstp = foldStatic(selectorp);
     bool ok = selConstp && !selConstp->num().isFourState();
+    const VType selType = selectorp ? selectorType(*stmt.selector, selectorp->dtypep()) : VType{};
     // Every choice is lowered, as evalFuncCase does, so a bad one is reported either way
     for (const auto& item : stmt.caseItems) {
         if (!ok) break;
         std::vector<AstConst*> cops;
         WideRanges wide;
-        ok = lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), cops, &wide);
+        ok = lowerChoiceConsts(item.first, selectorp, selType, cops, &wide);
         bool matches = (cops.empty() && wide.empty()) || (ok && wideContains(wide, selConstp));
         for (AstConst* const cop : cops) {
             if (cop->num().isCaseEq(selConstp->num())) matches = true;
@@ -4496,6 +4505,7 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
         fallsThroughp = false;
         return nullptr;
     }
+    const VType selType = selectorType(*stmt.selector, selectorp->dtypep());
     // The alternatives, as case items, or as a chain of conditions when a choice range is
     // too wide to expand
     struct Alternative final {
@@ -4509,8 +4519,7 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
     bool failed = false;
     for (const auto& item : stmt.caseItems) {
         Alternative alt;
-        if (!lowerChoiceConsts(item.first, *stmt.selector, selectorp->dtypep(), alt.cops,
-                               &alt.wide)) {
+        if (!lowerChoiceConsts(item.first, selectorp, selType, alt.cops, &alt.wide)) {
             for (AstConst* const cop : alt.cops) cop->deleteTree();
             failed = true;
             break;
@@ -4521,7 +4530,7 @@ AstNodeStmt* Lowering::lowerProcCase(const Stmt& stmt, const std::vector<const S
         fallsThroughp = fallsThroughp || altFalls;
         alternatives.push_back(std::move(alt));
     }
-    if (!failed && hasMetavalues(selectorType(*stmt.selector, selectorp->dtypep()))
+    if (!failed && hasMetavalues(selType)
         && std::none_of(alternatives.begin(), alternatives.end(),
                         [](const Alternative& alt) { return alt.cops.empty(); })) {
         errorCaseCoverage(flp);
